@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use clap::{Args, Parser, Subcommand};
 use mmom::compartment::name_value;
-use mmom::{Compartments, Inputs, Options, Run};
+use mmom::{Compartments, Folds, Inputs, Options, Run};
 
 #[derive(Parser)]
 #[command(
@@ -71,6 +71,10 @@ struct ScanArgs {
     /// origin come back whole
     #[arg(long, default_value_t = 20000)]
     wrap: u64,
+    /// Fold organelle repeats (the plastid's inverted repeat, the mitochondrion's repeats) of at
+    /// least this percent identity onto one copy
+    #[arg(long, default_value_t = 99.0)]
+    fold_identity: f64,
 }
 
 #[derive(Args)]
@@ -112,6 +116,20 @@ fn describe(c: &Compartments) -> String {
         .join("; ")
 }
 
+fn describe_folds(c: &Compartments, f: &Folds) -> String {
+    let parts: Vec<String> = c
+        .list
+        .iter()
+        .enumerate()
+        .filter(|(_, comp)| !comp.is_nuclear())
+        .map(|(i, comp)| {
+            let n = f.of(i).count();
+            format!("{} {} repeat{}, {} bp folded", comp.name, n, if n == 1 { "" } else { "s" }, comp.genome.total_len() - f.folded_len(i))
+        })
+        .collect();
+    if parts.is_empty() { "no organelles to fold".into() } else { format!("organelle repeats: {}", parts.join("; ")) }
+}
+
 fn scan(a: &ScanArgs) -> mmom::Result<()> {
     let i = inputs(&a.input)?;
     let prov = provenance(&a.input, &i);
@@ -120,6 +138,7 @@ fn scan(a: &ScanArgs) -> mmom::Result<()> {
     opts.min_len = a.min_len;
     opts.gap = a.gap;
     opts.wrap = a.wrap;
+    opts.fold_identity = a.fold_identity;
     opts.threads = a.input.threads;
 
     let t = Instant::now();
@@ -129,11 +148,15 @@ fn scan(a: &ScanArgs) -> mmom::Result<()> {
         eprintln!("mmom: left out {} assembly sequence(s) replaced by --organelle files", comps.dropped.len());
     }
     let t = Instant::now();
+    let folds = mmom::fold::find(&comps, &opts)?;
+    eprintln!("mmom: {} ({:.1} s)", describe_folds(&comps, &folds), t.elapsed().as_secs_f64());
+    let t = Instant::now();
     let matches = mmom::search::find(&comps, &opts)?;
     eprintln!("mmom: {} alignments kept ({:.1} s)", matches.len(), t.elapsed().as_secs_f64());
-    let events = mmom::event::events(&comps, &matches, opts.gap);
-    eprintln!("mmom: {} events", events.len());
-    let run = Run::new(comps, matches, events);
+    let events = mmom::event::events(&comps, &folds, &matches, opts.gap);
+    let alts: usize = events.iter().map(|e| e.alts.len()).sum();
+    eprintln!("mmom: {} events; {} alignments are other repeat copies of a piece", events.len(), alts);
+    let run = Run::new(comps, folds, matches, events);
     let written = mmom::output::write_all(&run, &a.out, &prov)?;
     eprintln!("mmom: wrote {} files to {}", written.len(), a.out.display());
     Ok(())

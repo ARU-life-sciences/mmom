@@ -17,16 +17,23 @@
 //!   another (the plastid against the mitochondrion). A circular query is
 //!   searched with its first bases appended, so a copy that crosses its origin
 //!   comes back as one alignment.
+//! - **Organelle repeats.** [`fold::find`] aligns each organelle with itself,
+//!   as FastGA aligns a genome with itself. Repeats of at least
+//!   [`Options::fold_identity`] percent identity (the plastid's inverted
+//!   repeat, the mitochondrion's repeats) fold their later copy onto the
+//!   first.
 //! - **Events.** [`event::events`] merges the alignments into events on the
 //!   host side (the nucleus; of two organelles, the mitochondrion), joining
 //!   alignments at most [`Options::gap`] bases apart: a mosaic made of several
-//!   pieces is one event.
+//!   pieces is one event. An alignment that only repeats a piece at another
+//!   repeat copy is that piece's alternative place, and organelle bases are
+//!   counted with each repeat once.
 //! - **Outputs.** [`output::write_all`] writes `compartments.tsv`,
-//!   `hits.tsv`, `events.tsv`, `events.HOST.bed` and `summary.tsv`.
+//!   `repeats.tsv`, `hits.tsv`, `events.tsv`, `events.HOST.bed` and
+//!   `summary.tsv`.
 //!
-//! Which way each piece moved (genes, extent, copy number), the folding of
-//! organelle repeats, and read evidence come in later stages: see the
-//! repository's `docs/scope.pdf`.
+//! Which way each piece moved (genes, extent, copy number) and read evidence
+//! come in later stages: see the repository's `docs/scope.pdf`.
 //!
 //! ```no_run
 //! let mut inputs = mmom::Inputs::new("genome.fa.gz");
@@ -48,12 +55,14 @@
 pub mod compartment;
 pub mod error;
 pub mod event;
+pub mod fold;
 pub mod output;
 pub mod search;
 
 pub use compartment::{Compartment, Compartments, Inputs, NUCLEAR};
 pub use error::{Error, Result};
 pub use event::Event;
+pub use fold::{Folds, Place, Repeat};
 pub use search::{Match, Side};
 
 /// Settings for [`scan`]. Start from [`Options::default`] and set fields.
@@ -71,14 +80,18 @@ pub struct Options {
     /// search, so that alignments up to this long past the origin come back
     /// whole (all of it for a shorter sequence).
     pub wrap: u64,
+    /// Fold organelle repeats of at least this percent identity (and
+    /// [`min_len`](Options::min_len) columns) onto one copy.
+    pub fold_identity: f64,
     /// Threads; 0 means `$LSB_DJOB_NUMPROC`, else every core.
     pub threads: usize,
 }
 
 impl Default for Options {
-    /// e-value 1e-10, 100 columns, a gap of 2,000 bases, 20,000 bases wrapped.
+    /// e-value 1e-10, 100 columns, a gap of 2,000 bases, 20,000 bases
+    /// wrapped, repeats of 99% identity folded.
     fn default() -> Self {
-        Options { evalue: 1e-10, min_len: 100, gap: 2_000, wrap: 20_000, threads: 0 }
+        Options { evalue: 1e-10, min_len: 100, gap: 2_000, wrap: 20_000, fold_identity: 99.0, threads: 0 }
     }
 }
 
@@ -88,6 +101,8 @@ impl Default for Options {
 pub struct Run {
     /// The compartments and their sequences.
     pub compartments: Compartments,
+    /// The organelles' repeats.
+    pub folds: Folds,
     /// Every alignment kept, in search order.
     pub matches: Vec<Match>,
     /// The events, by host compartment, sequence and position.
@@ -96,15 +111,16 @@ pub struct Run {
 
 impl Run {
     /// A run from its parts (for callers that time the stages themselves).
-    pub fn new(compartments: Compartments, matches: Vec<Match>, events: Vec<Event>) -> Run {
-        Run { compartments, matches, events }
+    pub fn new(compartments: Compartments, folds: Folds, matches: Vec<Match>, events: Vec<Event>) -> Run {
+        Run { compartments, folds, matches, events }
     }
 }
 
-/// Reads the inputs, searches, and forms events.
+/// Reads the inputs, finds the organelles' repeats, searches, and forms events.
 pub fn scan(inputs: &Inputs, opts: &Options) -> Result<Run> {
     let compartments = Compartments::read(inputs, opts.threads)?;
+    let folds = fold::find(&compartments, opts)?;
     let matches = search::find(&compartments, opts)?;
-    let events = event::events(&compartments, &matches, opts.gap);
-    Ok(Run { compartments, matches, events })
+    let events = event::events(&compartments, &folds, &matches, opts.gap);
+    Ok(Run { compartments, folds, matches, events })
 }

@@ -1,0 +1,10 @@
+genome	comp	repeats_align	repeats_search	same_ends	bp_ge1k_align	bp_ge1k_search	nuc_alignments_align	nuc_alignments_search	nuc_other_bp_align	nuc_other_bp_search	fold_s_align	fold_s_search	run_sys_s_align	run_sys_s_search
+Arabidopsis_thaliana	mito	18	18	16	10786	10786	609	609	252623	252617	0.8	3.2	0.31	0.27
+Arabidopsis_thaliana	plastid	1	1	1	26266	26266	271	271	45041	45041	0.8	3.2	0.31	0.27
+Daucus_carota	mito	19	19	16	72822	72828	2440	2440	139880	139877	1.0	191.0	40.27	187.89
+Daucus_carota	plastid	2	2	2	27044	27044	2554	2554	115789	115789	1.0	191.0	40.27	187.89
+Rhinanthus_minor	mito	6	7	4	9062	9065	4523	4518	322202	322082	0.9	0.4	141.13	2.13
+Rhinanthus_minor	plastid	2	2	2	26007	26007	3327	3327	114562	114562	0.9	0.4	141.13	2.13
+Acer_pseudoplatanus	mito	13	12	12	3797	3797	2764	2764	441793	441793	1.1	2.3	1.89	1.52
+Acer_pseudoplatanus	plastid	2	2	1	25576	25576	4418	4418	129812	129811	1.1	2.3	1.89	1.52
+Cygnus_olor	mito	0	0	0	0	0	9	9	16734	16734	0.3	0.0	1.18	1.53

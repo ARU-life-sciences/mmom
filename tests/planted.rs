@@ -64,10 +64,13 @@ fn fasta(records: &[(&str, &[u8])]) -> String {
 }
 
 /// The planted genome, written once per test binary. Truth (0-based, half-open):
-/// - mito (21,500 bp) holds plastid 3,000..4,500 at 15,000..16,500 (an MTPT);
-/// - chr1 60,000..64,000 = mito 5,000..9,000 (+); chr1 114,000..116,000 = plastid 8,000..10,000 (+);
+/// - plastid (15,000 bp): an inverted repeat, IRa 8,000..10,500 and IRb 12,500..15,000 = rc(IRa);
+/// - mito (24,500 bp) holds plastid 3,000..4,500 at 15,000..16,500 (an MTPT), and a direct repeat:
+///   14,500..16,500 again at 19,500..21,500, so the MTPT is there twice (its copy at 20,000..21,500);
+/// - chr1 60,000..64,000 = mito 5,000..9,000 (+); chr1 114,000..116,000 = plastid 8,000..10,000 (+),
+///   in IRa, so it matches IRb 13,000..15,000 (-) as well;
 /// - chr2 50,000..51,500 = mito 12,000..13,500 (+), then 51,500..52,700 = mito 1,000..2,200 (-): a mosaic;
-/// - chr3 40,000..41,800 = mito 20,500..21,500 then 0..800 (+): over the mitogenome's origin.
+/// - chr3 40,000..41,800 = mito 23,500..24,500 then 0..800 (+): over the mitogenome's origin.
 fn genome() -> PathBuf {
     static PATH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     PATH.get_or_init(write_genome).clone()
@@ -77,11 +80,19 @@ fn write_genome() -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("planted");
     let path = dir.join("genome.fa");
     let mut r = Rng(0x9E37_79B9_7F4A_7C15);
-    let plastid = r.seq(15_000);
+    let mut plastid = r.seq(8_000);
+    let ira = r.seq(2_500);
+    plastid.extend_from_slice(&ira);
+    plastid.extend(r.seq(2_000));
+    plastid.extend(rc(&ira));
+    assert_eq!(plastid.len(), 15_000);
     let mut mito = r.seq(15_000);
     mito.extend_from_slice(&plastid[3000..4500]);
-    mito.extend(r.seq(5_000));
-    assert_eq!(mito.len(), 21_500);
+    mito.extend(r.seq(3_000));
+    let repeat = mito[14500..16500].to_vec();
+    mito.extend(repeat);
+    mito.extend(r.seq(3_000));
+    assert_eq!(mito.len(), 24_500);
     let mut chr1 = r.seq(60_000);
     chr1.extend(r.mutate(&mito[5000..9000], 10));
     chr1.extend(r.seq(50_000));
@@ -92,7 +103,7 @@ fn write_genome() -> PathBuf {
     chr2.extend(r.mutate(&rc(&mito[1000..2200]), 10));
     chr2.extend(r.seq(50_000));
     let mut chr3 = r.seq(40_000);
-    let mut over = mito[20500..21500].to_vec();
+    let mut over = mito[23500..24500].to_vec();
     over.extend_from_slice(&mito[0..800]);
     chr3.extend(r.mutate(&over, 10));
     chr3.extend(r.seq(40_000));
@@ -121,15 +132,28 @@ fn planted_events_found() {
     assert_eq!(names, ["nuclear", "mito", "plastid"]);
     assert_eq!(c.list[0].genome.len(), 3);
 
+    // the organelles' repeats, each found once, from either side
+    let reps: Vec<String> = run.folds.repeats.iter().map(|r| format!("{} {:?} {:?} {}", c.list[r.comp].name, r.first, r.second, r.reverse)).collect();
+    assert_eq!(reps.len(), 2, "{reps:#?}");
+    for (r, (comp, first, second, reverse)) in run.folds.repeats.iter().zip([("mito", (14_500, 16_500), (19_500, 21_500), false), ("plastid", (8_000, 10_500), (12_500, 15_000), true)]) {
+        assert_eq!(c.list[r.comp].name, comp, "{reps:#?}");
+        assert!(near(r.first.start, first.0) && near(r.first.end, first.1), "{reps:#?}");
+        assert!(near(r.second.start, second.0) && near(r.second.end, second.1), "{reps:#?}");
+        assert_eq!(r.reverse, reverse, "{reps:#?}");
+        assert!(r.identity == 100.0, "{reps:#?}");
+    }
+    assert!(near(run.folds.folded_len(1), 22_500) && near(run.folds.folded_len(2), 12_500));
+
     // (host compartment, host sequence, start, end, pieces as (other compartment, start, end, reverse))
     type Want = (&'static str, &'static str, u64, u64, Vec<(&'static str, u64, u64, bool)>);
     let want: Vec<Want> = vec![
         ("nuclear", "chr1", 60_000, 64_000, vec![("mito", 5_000, 9_000, false)]),
         ("nuclear", "chr1", 114_000, 116_000, vec![("plastid", 8_000, 10_000, false)]),
         ("nuclear", "chr2", 50_000, 52_700, vec![("mito", 12_000, 13_500, false), ("mito", 1_000, 2_200, true)]),
-        // the end of a piece over the origin is past the length (21,500 + 800)
-        ("nuclear", "chr3", 40_000, 41_800, vec![("mito", 20_500, 22_300, false)]),
+        // the end of a piece over the origin is past the length (24,500 + 800)
+        ("nuclear", "chr3", 40_000, 41_800, vec![("mito", 23_500, 25_300, false)]),
         ("mito", "mt", 15_000, 16_500, vec![("plastid", 3_000, 4_500, false)]),
+        ("mito", "mt", 20_000, 21_500, vec![("plastid", 3_000, 4_500, false)]),
     ];
     let got: Vec<String> = run
         .events
@@ -156,6 +180,36 @@ fn planted_events_found() {
     // the copy over the origin is one alignment, and nothing repeats part of it
     let chr3: Vec<_> = run.matches.iter().filter(|m| c.seq_name(m.b.comp, m.b.seq) == "chr3").collect();
     assert_eq!(chr3.len(), 1, "{chr3:#?}");
+
+    // the NUPT in IRa: its match to IRb is the piece's alternative place, and the plastid
+    // bases are counted on the folded plastid
+    let nupt = &run.events[1];
+    assert_eq!(nupt.alts.len(), 1);
+    let (j, i) = nupt.alts[0];
+    let alt = &run.matches[j];
+    assert_eq!((i, alt.reverse), (nupt.pieces[0], true));
+    assert!(near(alt.a.start, 13_000) && near(alt.a.end, 15_000), "{alt:?}");
+    assert!(near(nupt.other_bp, 2_000) && (nupt.extent - 0.16).abs() < 0.005, "{} {}", nupt.other_bp, nupt.extent);
+    // every other event has no alternative places
+    assert_eq!(run.events.iter().map(|e| e.alts.len()).sum::<usize>(), 1);
+    // the MTPT's second copy, in the mitochondrial repeat, is a copy of the first
+    let copies: Vec<Option<usize>> = run.events.iter().map(|e| e.copy_of).collect();
+    assert_eq!(copies, [None, None, None, None, None, Some(4)]);
+}
+
+#[test]
+fn without_folding_the_repeats_count_twice() {
+    // the same genome with no repeat close enough to fold: the gate above can fail
+    let path = genome();
+    let mut opts = Options::default();
+    opts.fold_identity = 100.1;
+    let run = mmom::scan(&Inputs::new(&path), &opts).unwrap();
+    assert!(run.folds.repeats.is_empty());
+    assert_eq!(run.events.len(), 6);
+    let nupt = &run.events[1];
+    assert_eq!((nupt.pieces.len(), nupt.alts.len()), (2, 0));
+    assert!(near(nupt.other_bp, 4_000) && (nupt.extent - 4_000.0 / 15_000.0).abs() < 0.005);
+    assert!(run.events.iter().all(|e| e.copy_of.is_none()));
 }
 
 fn mmom(args: &[&str]) -> std::process::Output {
@@ -191,7 +245,7 @@ fn same_tables_at_any_thread_count() {
     let names: Vec<&str> = seen[0].iter().map(|(n, _)| n.as_str()).collect();
     assert_eq!(
         names,
-        ["compartments.tsv", "events.mito.bed", "events.nuclear.bed", "events.tsv", "hits.tsv", "summary.tsv"]
+        ["compartments.tsv", "events.mito.bed", "events.nuclear.bed", "events.tsv", "hits.tsv", "repeats.tsv", "summary.tsv"]
     );
     assert_eq!(seen[0], seen[1], "tables differ between 1 and 4 threads");
 }
@@ -210,7 +264,7 @@ fn provenance_and_check() {
     let text = String::from_utf8(check.stdout).unwrap();
     let rows: Vec<&str> = text.lines().collect();
     assert_eq!(rows[0], "compartment\tseq\tlength\tcircular\tsource");
-    assert!(rows.contains(&"mito\tmt\t21500\ttrue\theader"), "{text}");
+    assert!(rows.contains(&"mito\tmt\t24500\ttrue\theader"), "{text}");
     assert!(rows.contains(&"plastid\tpt\t15000\ttrue\theader"), "{text}");
     assert!(rows.contains(&"nuclear\tchr3\t81800\tfalse\tdefault"), "{text}");
 }
