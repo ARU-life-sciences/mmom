@@ -407,6 +407,27 @@ fn a_relative_dates_and_directs_simulated_transfers() {
     let rate: f64 = rels[0]["implied_rate"].parse().unwrap();
     // both rounded in the table
     assert!((rate * 10e6 / k - 1.0).abs() < 0.01, "{rels:?}");
+    // ages.tsv: the split is a bin edge; bins below it are after it, in units of it below one
+    let ages = rows(&fs::read_to_string(scan.join("ages.tsv")).unwrap());
+    let num = |x: &str| x.parse::<f64>().ok();
+    assert!(ages.iter().any(|a| num(&a["divergence_from"]) == Some(k) || num(&a["divergence_to"]) == Some(k)), "{ages:?}");
+    let mut after = 0;
+    for a in &ages {
+        let from = num(&a["divergence_from"]).unwrap();
+        let is_after = from < k;
+        assert_eq!(a["split"], if is_after { "relative:after" } else { "relative:before" }, "{a:?}");
+        assert_eq!(a["splits_from"], format!("{:.2}", from / k), "{a:?}");
+        assert!(num(&a["divergence_to"]).is_none_or(|to| !is_after || to <= k), "{a:?}");
+        if is_after {
+            after += a["events"].parse::<usize>().unwrap();
+        }
+    }
+    let dated: Vec<f64> = events.iter().filter_map(|e| num(&e["divergence"])).collect();
+    assert_eq!(ages.iter().map(|a| a["events"].parse::<usize>().unwrap()).sum::<usize>(), dated.len());
+    // events.tsv rounds to 4 decimals, as the split is
+    let (lo, hi) = (dated.iter().filter(|&&d| d < k - 1e-4).count(), dated.iter().filter(|&&d| d < k + 1e-4).count());
+    assert!((lo..=hi).contains(&after), "{after} after the split, {lo}-{hi} by events.tsv");
+    assert!(after >= 10 && after < dated.len(), "{after} of {}", dated.len());
 }
 
 #[test]
@@ -434,6 +455,9 @@ fn a_relative_added_to_a_finished_run_is_as_if_scanned_with_it() {
         assert!(x == y, "{name} differs from the scan with the relative");
     }
     assert!(a.iter().any(|t| t.0 == "state.tsv") && a.iter().any(|t| t.0 == "relatives.tsv"));
+    // without a relative, ages.tsv has no split
+    let ages = rows(&fs::read_to_string(plain.join("ages.tsv")).unwrap());
+    assert!(!ages.is_empty() && ages.iter().all(|a| a["split"] == "-" && a["splits_from"] == "-" && a["splits_to"] == "-"), "{ages:?}");
     // in place, the same relative dated again: replaced, not added
     let again = format!("{}=12", base.join("relative.fa").display());
     mmom(&["relative", added.to_str().unwrap(), &again, "--no-provenance"]);

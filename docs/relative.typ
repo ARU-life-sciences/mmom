@@ -213,7 +213,9 @@ one line among six, and several relatives vote as one line. Its calls and states
 their own, `relative.tsv` (one row per event and relative), not to `events.tsv`, so the latter
 keeps one shape however many relatives are given; `relatives.tsv` has a row per relative. A dated
 relative gives each event's age in years and, through the rate it implies, the ages of `ages.tsv`
-when `--rate` is not given. `ages.tsv` does not yet mark the split.
+when `--rate` is not given. In `ages.tsv` each relative's split is a bin edge, so no bin straddles
+it, and each bin says on which side of each split it lies and gives its bounds in units of the
+first relative's split.
 
 Two changes came from testing. The split is fitted after the directions are given, and only over
 events whose nucleus received the DNA: nuclear DNA in an organelle has its nuclear site filled in

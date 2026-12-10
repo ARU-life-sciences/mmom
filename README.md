@@ -129,7 +129,9 @@ the aligned bases; gaps left out). It counts the changes on both copies since th
 the rate of the two lineages together (`--rate`, substitutions per site per year) it gives `age` in
 years (or the rate a dated relative implies). In plants the nuclear copy changes far faster than the organelle one, and in animals the
 mitochondrial one does, so the rate is the fast copy's. `ages.tsv` bins events by divergence for
-each class: a pile of young events next to a long tail of old ones is the usual shape. Copies made
+each class: a pile of young events next to a long tail of old ones is the usual shape. With a
+relative, its split is a bin edge too, and each bin says whether its transfers came after the split
+or before it (`split`), with its bounds in units of the split (`splits_from`, `splits_to`). Copies made
 within the nucleus after a transfer have the divergence of the transfer plus their own, and
 divergence saturates past about 0.3, so the oldest bins are least sure.
 
@@ -166,7 +168,7 @@ provenance line (leave it out with `--no-provenance`).
 | `events.HOST.bed` | event on that host compartment, as BED6 (score = identity × 10) |
 | `summary.tsv` | host and other compartment: events, how many each way or without a direction, alignments (alternative places left out), bases, the other's folded length, host bases by identity |
 | `classes.tsv` | class (unresolved ones by their probable transfer): events, how many weak, moderate and strong, host bases, median identity and divergence |
-| `ages.tsv` | class and divergence bin: events and host bases, and the bin in years with `--rate` |
+| `ages.tsv` | class and divergence bin: events and host bases, the bin in years with a rate, and with relatives in units of the split and on which side of each split it lies |
 | `relative.tsv` | event and relative (with `--relative`): the host site's state there, the other side tested and its state, the call (`DONOR>RECIPIENT` after the split, `older`, or `-`), divergence, age in splits, and in years when dated |
 | `state.tsv` | not a table: what `mmom relative` needs (the scan's arguments and directory, the compartments' fingerprints, the search's alignments and the gene calls) |
 | `relatives.tsv` | relative: its file and date, organelles compared, nuclear bases aligned, nuclear sites in each state, calls each way, the anchors' divergence, the split on the events' clock with its interval, the rate it implies |

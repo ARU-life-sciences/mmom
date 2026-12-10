@@ -52,7 +52,7 @@ pub fn write_all(run: &Run, dir: &Path, prov: &Provenance) -> Result<Vec<PathBuf
     }
     file("summary.tsv", &|w| summary(w, c, &run.folds, &run.matches, &run.events))?;
     file("classes.tsv", &|w| classes(w, c, &run.events))?;
-    file("ages.tsv", &|w| ages(w, c, &run.events, run.rate))?;
+    file("ages.tsv", &|w| ages(w, c, &run.events, run.rate, &run.relatives))?;
     if !run.relatives.is_empty() {
         file("relative.tsv", &|w| relative(w, c, &run.events, &run.relatives))?;
         file("relatives.tsv", &|w| relatives(w, c, &run.events, &run.relatives))?;
@@ -333,34 +333,53 @@ const AGE_BINS: [f64; 10] = [0.0, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.15, 0.2
 /// `ages.tsv`: how old the transfers are, by the divergence of their two
 /// copies ([`Event::divergence`]): per class (as `classes.tsv` labels them)
 /// and divergence bin, the events and host bases, and the bin's bounds in
-/// years at [`crate::Options::rate`] when given. Saturated events are left out.
-pub fn ages(w: &mut dyn Write, c: &Compartments, evs: &[Event], rate: Option<f64>) -> std::io::Result<()> {
-    writeln!(w, "class\tdivergence_from\tdivergence_to\tyears_from\tyears_to\tevents\thost_bp")?;
+/// years at the run's rate when it has one. With relatives, each one's split
+/// ([`crate::relative::Step`]; written to 4 decimals, as `relatives.tsv` gives
+/// it) is a bin edge too, so no bin straddles a split: `split` says for each
+/// relative whether the bin's transfers came `after` its split or `before`
+/// it, and `splits_from` and `splits_to` give the bounds in units of the first
+/// relative's split. Saturated events are left out.
+pub fn ages(w: &mut dyn Write, c: &Compartments, evs: &[Event], rate: Option<f64>, rel: &[crate::relative::Compared]) -> std::io::Result<()> {
+    writeln!(w, "class\tdivergence_from\tdivergence_to\tyears_from\tyears_to\tsplits_from\tsplits_to\tsplit\tevents\thost_bp")?;
+    let splits: Vec<(&str, f64)> = rel.iter().filter_map(|r| r.step.map(|s| (r.relative.name.as_str(), s.at))).collect();
+    // the bin edges, and how each is written
+    let mut edges: Vec<(f64, String)> = AGE_BINS.iter().map(|&b| (b, b.to_string())).chain(splits.iter().map(|s| (s.1, format!("{:.4}", s.1)))).collect();
+    edges.sort_by(|a, b| a.0.total_cmp(&b.0));
+    edges.dedup_by(|a, b| a.0 == b.0);
     let mut by: BTreeMap<String, Vec<(usize, u64)>> = BTreeMap::new();
     for e in evs {
         let Some(d) = e.divergence() else { continue };
-        let bin = AGE_BINS.partition_point(|&b| b <= d) - 1;
+        let bin = edges.partition_point(|b| b.0 <= d) - 1;
         by.entry(class_label(c, e)).or_default().push((bin, e.host_bp));
     }
+    let years = |x: Option<f64>| match (x, rate) {
+        (Some(x), Some(r)) if r > 0.0 => format!("{:.0}", x / r),
+        _ => "-".to_string(),
+    };
+    let in_splits = |x: Option<f64>| match (x, splits.first()) {
+        (Some(x), Some((_, k))) if *k > 0.0 => format!("{:.2}", x / k),
+        _ => "-".to_string(),
+    };
     for (class, v) in by {
-        for (bin, &from) in AGE_BINS.iter().enumerate() {
+        for (bin, (from, from_text)) in edges.iter().enumerate() {
+            let from = *from;
             let here: Vec<&(usize, u64)> = v.iter().filter(|(b, _)| *b == bin).collect();
             if here.is_empty() {
                 continue;
             }
-            let to = AGE_BINS.get(bin + 1).copied();
-            let years = |x: Option<f64>| match (x, rate) {
-                (Some(x), Some(r)) if r > 0.0 => format!("{:.0}", x / r),
-                _ => "-".to_string(),
-            };
+            let to = edges.get(bin + 1);
+            let side: Vec<String> = splits.iter().map(|(name, k)| format!("{name}:{}", if from < *k { "after" } else { "before" })).collect();
             writeln!(
                 w,
-                "{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
                 class,
-                from,
-                to.map_or("-".to_string(), |t| t.to_string()),
+                from_text,
+                to.map_or("-", |t| t.1.as_str()),
                 years(Some(from)),
-                years(to),
+                years(to.map(|t| t.0)),
+                in_splits(Some(from)),
+                in_splits(to.map(|t| t.0)),
+                if side.is_empty() { "-".to_string() } else { side.join(",") },
                 here.len(),
                 here.iter().map(|(_, bp)| bp).sum::<u64>()
             )?;
