@@ -1,0 +1,14 @@
+genome	host_comp	other_comp	events	alignments	host_bp	other_bp	host_bp_id99	host_bp_id95_99	host_bp_id80_95	host_bp_id_below80
+Arabidopsis_thaliana	nuclear	mito	417	651	636017	266174	390723	3316	5551	236427
+Arabidopsis_thaliana	nuclear	plastid	200	415	84552	53642	32695	11525	16604	23728
+Arabidopsis_thaliana	mito	plastid	12	24	7022	10212	510	2664	419	3429
+Daucus_carota	nuclear	mito	2003	3298	524404	172512	68707	74489	153255	227953
+Daucus_carota	nuclear	plastid	1950	3885	534797	142780	48507	102928	253009	130353
+Daucus_carota	mito	plastid	15	36	31711	43914	21639	3355	1052	5665
+Rhinanthus_minor	nuclear	mito	3601	4615	1765817	331487	674373	629797	155290	306357
+Rhinanthus_minor	nuclear	plastid	2930	5916	1237229	141054	457077	379628	133741	266783
+Rhinanthus_minor	mito	plastid	20	50	31094	43597	1101	22076	4700	3217
+Acer_pseudoplatanus	nuclear	mito	2025	2777	1427165	444339	286696	299253	373839	467377
+Acer_pseudoplatanus	nuclear	plastid	3429	6427	1339803	155906	117347	366048	648759	207649
+Acer_pseudoplatanus	mito	plastid	13	31	13685	22058	2541	3346	3100	4698
+Cygnus_olor	nuclear	mito	8	9	32992	16734	0	23944	8183	865

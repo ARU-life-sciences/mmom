@@ -2,4 +2,6 @@
 /data
 /carex*
 /arabidopsis*
-/test*
+# onsm 0.1's outputs
+/test/
+/test2/

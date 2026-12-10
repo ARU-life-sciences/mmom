@@ -1,0 +1,7 @@
+genome	threads	wall_s	cpu_s	peak_gb	alignments	events
+Acer_pseudoplatanus	1	99.56	99.3	0.45	9235	5095
+Arabidopsis_thaliana	1	6.03	5.9	0.15	1090	510
+Arabidopsis_thaliana	4	2.44	7.4	0.24	1090	510
+Cygnus_olor	1	18.06	17.5	0.63	9	8
+Daucus_carota	1	28.73	28.5	0.22	7219	2837
+Rhinanthus_minor	1	54.89	54.4	0.71	10581	4069
