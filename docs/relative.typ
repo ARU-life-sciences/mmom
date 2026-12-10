@@ -238,7 +238,7 @@ its sequence, has no left anchor and no call. The split falls at a divergence of
 
 #figure(
   tsv-table(read("../bench/relative/results/mmom_pairs.tsv")),
-  caption: [The pairs in mmom (4 threads; the plants' times from `scan --relative`, the mammals'
+  caption: [The pairs in mmom (4 threads; the plants' times from `scan --relative`, the animals'
   from `mmom relative`): the nucleus's windows aligned, the nuclear sites
   empty or filled in the relative, the calls, the split on the events' clock with its 95%
   bootstrap interval and the events it was fitted to, and the seconds the relative added.],
@@ -267,6 +267,17 @@ times the nuclear one would place it; the relative line agrees with the genes li
 and resolves one event. Two sister pipistrelles settle all
 28 sites but only 2 are empty, and a fit on two events gave a split with an interval two hundredfold
 wide; mmom now places a split only with at least 5 empty and 5 filled sites.
+
+Three insect pairs follow the same pattern, with fewer and smaller NUMTs, and the relative step
+takes seconds on genomes of 200 to 400 Mb. In each, every event's mitochondrial side is filled but
+one, as an animal mitochondrion keeps its order. The buff-tailed bumblebee has 159 NUMTs; against
+the white-tailed, 95 sites settle and only the two youngest, 7.3 and 6.1 kb at 98 to 99% identity,
+are clearly younger than the split, so it can only be placed in the gap after them, at 0.022 (0.004
+to 0.038). The common wasp's 12 NUMTs are old but one. The green-veined white against the small
+white is the reverse: 29 of 35 settled sites are empty, up to a divergence of 0.22, so most of its
+NUMTs came after the split, and the relative line directs all 29 as the genes do. Its split, at
+0.26, sits near the oldest events, and the bootstrap interval runs past them to 2.87, which is the
+fit extrapolating beyond the data rather than a bound.
 
 == Sites with other DNA in the relative
 

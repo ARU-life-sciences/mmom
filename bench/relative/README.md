@@ -87,6 +87,30 @@ Two mammal pairs from ToL, each a plain scan with the Chordata gene set
 
 `mmom relative` took 57-75 s for the bats and 87-104 s for the squirrels, at most 2.8 GB.
 
+## Insect pairs
+
+Three pairs of congeneric insects from ToL, each a plain scan with the Arthropoda gene set
+(`/software/team301/mmom-db/metazoa/Arthropoda`) then `mmom relative` (4 threads; 2026-12-10, with
+the empty rule below). The relative step took 6 to 11 s, the scans 31 to 91 s, at most 2.0 GB.
+Every event's mitochondrial side is filled but one (anchored on one side only): an animal's
+mitochondrion keeps its order.
+
+- `bombus_mmom_*`: buff-tailed bumblebee (*Bombus terrestris*, iyBomTerr1.2, 393 Mb) against the
+  white-tailed (*B. lucorum*, iyBomLuco1.1). 159 NUMTs; 95 sites settle, 90 filled and 5 empty.
+  The two youngest NUMTs, 7.3 and 6.1 kb at 98 and 99% identity, 13 kb apart, are empty; from a
+  divergence of 0.03 on nearly every site is filled, and the other three empty ones (0.056 to
+  0.096, among 57 filled) are more likely losses in *B. lucorum*. The split can only fall in the
+  gap: 0.022 (0.004 to 0.038), below the anchors' differences (0.046), as no NUMT dates it closer.
+- `vespula_mmom_*`: common wasp (*Vespula vulgaris*, iyVesVulg1.1, 188 Mb) against the German wasp
+  (*V. germanica*). 12 NUMTs, 10 settled: all old (0.12 to 0.26) and filled but one young one
+  (110 bp at 93.6%), which is empty. No split.
+- `pieris_mmom_*`: green-veined white (*Pieris napi*, ilPieNapi1.2, 319 Mb) against the small
+  white (*P. rapae*), a deeper split (anchors' differences 0.18). 58 NUMTs (median 248 bp); 35
+  settle, 29 empty up to a divergence of 0.22 and 6 filled: most of the NUMTs came after the
+  split. The relative line agrees with the genes line on all 29 and raises them from weak to
+  moderate. The split falls at 0.26, near the oldest events, and its bootstrap interval runs past
+  them (0.16 to 2.87): the fit extrapolates beyond the data, and the upper bound means nothing.
+
 ## Sites with other DNA: the empty rule
 
 The squirrel's youngest NUMT was `unclear` because the grey squirrel has 4.9 kb of other DNA where

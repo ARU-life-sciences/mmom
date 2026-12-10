@@ -123,6 +123,8 @@ on 4 threads (157 Mb of windows) and settles 2206 of 5082 nuclear sites, with th
 divergence of 0.043; carrot against parsnip, a deeper split, adds 83 s and settles 404 of 2822.
 In mammals, red against grey squirrel settles 92 of 102 NUMT sites (9 young) with the split at
 0.142, and two sister pipistrelles settle all 28 but find only 2 young NUMTs, too few to place it.
+In insects the relative step takes seconds: the green-veined white's NUMTs are mostly younger than
+its split from the small white (29 of 35 settled sites empty), a bumblebee's mostly older.
 `docs/relative.pdf` has the design and the results; `bench/relative/` the prototype and the checks.
 
 ## How old
