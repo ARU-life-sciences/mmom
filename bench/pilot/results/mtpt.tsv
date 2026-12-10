@@ -1,0 +1,5 @@
+genome	donor	search_bp	align_bp	both_bp	search_only_bp	align_only_bp	search_bp_id80_95	align_bp_id80_95
+Arabidopsis thaliana	plastid	3593	5860	3271	322	2589	419	2584
+Daucus carota	plastid	26046	28951	25877	169	3074	1052	3424
+Rhinanthus minor	plastid	27877	30364	27794	83	2570	4727	4410
+Acer pseudoplatanus	plastid	8987	12693	8854	133	3839	3100	5580
