@@ -21,6 +21,18 @@
 //!
 //! A copy differs from its source by substitutions and indels of 1-3 bases, at
 //! a planned identity; the truth table counts both.
+//!
+//! ## A relative
+//!
+//! With a [`Split`], it also makes a relative's genome. Transfers planted
+//! before the split (a share of each kind, their copies at or below the
+//! split's identity) go into the assembly before it is copied as the relative;
+//! the relative then loses a share of them (each copy cut out, nothing else)
+//! and takes substitutions at the relative's divergence, every compartment
+//! alike; the rest are planted after the split, above the split's identity,
+//! into this genome alone. So the relative has the site of each later
+//! transfer empty, and of each earlier one filled unless lost, and the
+//! split lies at the split's identity on the transfers' clock.
 
 use std::collections::HashSet;
 use std::io::{self, Write};
@@ -123,6 +135,41 @@ pub struct Plan {
     pub spacing: u64,
     /// The random seed: the same seed, assembly and plan give the same output.
     pub seed: u64,
+    /// Also make a relative's genome, split from this one's lineage.
+    pub split: Option<Split>,
+}
+
+/// A relative's genome to make (see the module notes).
+#[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
+pub struct Split {
+    /// Copies of transfers before the split are at or below this percent
+    /// identity, those after it above.
+    pub identity: f64,
+    /// The share of each kind planted before the split.
+    pub before: f64,
+    /// The share of transfers before the split whose copies the relative loses.
+    pub losses: f64,
+    /// Substitutions per site made in the relative.
+    pub divergence: f64,
+}
+
+impl Default for Split {
+    /// 95% identity, half before, no losses, 3% substitutions.
+    fn default() -> Split {
+        Split { identity: 95.0, before: 0.5, losses: 0.0, divergence: 0.03 }
+    }
+}
+
+/// When a transfer was planted, with a relative.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum When {
+    /// No relative was made.
+    Alone,
+    /// Before the split: in the relative too (unless lost).
+    Before,
+    /// After the split: in this genome only.
+    After,
 }
 
 impl Default for Plan {
@@ -135,6 +182,7 @@ impl Default for Plan {
             indels: 0.1,
             spacing: 3000,
             seed: 1,
+            split: None,
         }
     }
 }
@@ -178,6 +226,10 @@ pub struct Planted {
     pub indels: u64,
     /// For a NUMT+MTPT, the planted MTPT (index into [`Simulated::planted`]) its donor stretch holds.
     pub holds: Option<usize>,
+    /// Before or after the split, with a relative.
+    pub when: When,
+    /// The relative lost the copy.
+    pub lost: bool,
 }
 
 /// The edited assembly and what was planted in it.
@@ -186,6 +238,8 @@ pub struct Planted {
 pub struct Simulated {
     /// Per compartment, per sequence: the letters.
     pub seqs: Vec<Vec<Vec<u8>>>,
+    /// The relative's, with a [`Split`].
+    pub relative: Option<Vec<Vec<Vec<u8>>>>,
     /// What was planted, in planting order.
     pub planted: Vec<Planted>,
     /// Kinds asked for whose compartments the assembly lacks.
@@ -208,6 +262,14 @@ pub fn simulate(comps: &Compartments, plan: &Plan) -> Result<Simulated> {
     if !(0.0..=1.0).contains(&plan.indels) {
         return Err(Error::Invalid(format!("indel share {}: need 0 to 1", plan.indels)));
     }
+    if let Some(sp) = plan.split {
+        if !(a < sp.identity && sp.identity < b) {
+            return Err(Error::Invalid(format!("split identity {}: need it between the identities {a} and {b}", sp.identity)));
+        }
+        if !(0.0..=1.0).contains(&sp.before) || !(0.0..=1.0).contains(&sp.losses) || !(0.0..0.5).contains(&sp.divergence) {
+            return Err(Error::Invalid("split: shares before and lost need 0 to 1, divergence 0 to 0.5".into()));
+        }
+    }
     let seqs = comps
         .list
         .iter()
@@ -221,24 +283,70 @@ pub fn simulate(comps: &Compartments, plan: &Plan) -> Result<Simulated> {
                 .collect()
         })
         .collect();
-    let mut sim = Sim { rng: Rng::new(plan.seed), seqs, planted: Vec::new(), plan };
+    let mut sim = Sim { rng: Rng::new(plan.seed), seqs, planted: Vec::new(), plan, identity: plan.identity, when: When::Alone };
     let mut kinds = plan.kinds.clone();
     kinds.sort();
     kinds.dedup();
-    let (mut missing, mut short) = (Vec::new(), Vec::new());
-    for kind in kinds {
-        if kind.needs().iter().any(|c| comps.find(c).is_none()) {
-            missing.push(kind);
-            continue;
+    let missing: Vec<Kind> = kinds.iter().copied().filter(|k| k.needs().iter().any(|c| comps.find(c).is_none())).collect();
+    kinds.retain(|k| !missing.contains(k));
+    let mut planted = vec![0usize; kinds.len()];
+    let mut phase = |sim: &mut Sim, share: f64| {
+        for (i, &kind) in kinds.iter().enumerate() {
+            let (d, r) = kind.ends();
+            let (Some(d), Some(r)) = (comps.find(d), comps.find(r)) else { unreachable!() };
+            let n = (plan.per_kind as f64 * share).round() as usize;
+            planted[i] += (0..n).filter(|_| sim.plant(kind, d, r)).count();
         }
-        let (d, r) = kind.ends();
-        let (Some(d), Some(r)) = (comps.find(d), comps.find(r)) else { unreachable!() };
-        let n = (0..plan.per_kind).filter(|_| sim.plant(kind, d, r)).count();
-        if n < plan.per_kind {
-            short.push((kind, n));
+    };
+    let mut relative = None;
+    match plan.split {
+        None => phase(&mut sim, 1.0),
+        Some(sp) => {
+            (sim.identity, sim.when) = ((plan.identity.0, sp.identity), When::Before);
+            phase(&mut sim, sp.before);
+            let mut rel = sim.seqs.clone();
+            sim.lose(&mut rel, sp.losses);
+            substitute(&mut sim.rng, &mut rel, sp.divergence);
+            relative = Some(rel);
+            (sim.identity, sim.when) = ((sp.identity, plan.identity.1), When::After);
+            // what is left of each kind's number
+            let before: Vec<usize> = kinds.iter().map(|_| (plan.per_kind as f64 * sp.before).round() as usize).collect();
+            for (i, &kind) in kinds.iter().enumerate() {
+                let (d, r) = kind.ends();
+                let (Some(d), Some(r)) = (comps.find(d), comps.find(r)) else { unreachable!() };
+                planted[i] += (0..plan.per_kind.saturating_sub(before[i])).filter(|_| sim.plant(kind, d, r)).count();
+            }
         }
     }
-    Ok(Simulated { seqs: sim.seqs, planted: sim.planted, missing, short })
+    let short = kinds.iter().zip(&planted).filter(|(_, n)| **n < plan.per_kind).map(|(k, n)| (*k, *n)).collect();
+    Ok(Simulated { seqs: sim.seqs, relative, planted: sim.planted, missing, short })
+}
+
+/// Substitutions at `rate` per base in every sequence, case kept (N left).
+fn substitute(rng: &mut Rng, seqs: &mut [Vec<Vec<u8>>], rate: f64) {
+    if rate <= 0.0 {
+        return;
+    }
+    let ln = (1.0 - rate).ln();
+    for s in seqs.iter_mut().flatten() {
+        // the next base to change: geometric gaps
+        let mut i = 0usize;
+        loop {
+            let u = rng.unit().max(f64::MIN_POSITIVE);
+            i += (u.ln() / ln).floor() as usize;
+            if i >= s.len() {
+                break;
+            }
+            let c = s[i];
+            if b"ACGTacgt".contains(&c) {
+                let up = c.to_ascii_uppercase();
+                let others: Vec<u8> = b"ACGT".iter().copied().filter(|&o| o != up).collect();
+                let o = others[rng.below(3) as usize];
+                s[i] = if c.is_ascii_lowercase() { o.to_ascii_lowercase() } else { o };
+            }
+            i += 1;
+        }
+    }
 }
 
 /// Attempts at a donor stretch and a place for one transfer before giving up.
@@ -249,9 +357,33 @@ struct Sim<'a> {
     seqs: Vec<Vec<Vec<u8>>>,
     planted: Vec<Planted>,
     plan: &'a Plan,
+    /// the identities to draw from now
+    identity: (f64, f64),
+    /// before or after the split
+    when: When,
 }
 
 impl Sim<'_> {
+    /// Cuts the copies of a `share` of the transfers planted so far out of
+    /// `rel` (the relative, as yet the same as this genome), marking them lost.
+    fn lose(&mut self, rel: &mut [Vec<Vec<u8>>], share: f64) {
+        let n = (self.planted.len() as f64 * share).round() as usize;
+        let mut order: Vec<usize> = (0..self.planted.len()).collect();
+        for i in (1..order.len()).rev() {
+            let j = self.rng.below(i as u64 + 1) as usize;
+            order.swap(i, j);
+        }
+        let mut cut: Vec<Stretch> = order[..n].iter().map(|&i| self.planted[i].at).collect();
+        for &i in &order[..n] {
+            self.planted[i].lost = true;
+        }
+        // last first, so earlier places hold
+        cut.sort_by_key(|s| std::cmp::Reverse((s.comp, s.seq, s.start)));
+        for s in cut {
+            rel[s.comp][s.seq].drain(s.start as usize..s.end as usize);
+        }
+    }
+
     fn plant(&mut self, kind: Kind, d: usize, r: usize) -> bool {
         for _ in 0..TRIES {
             let mut holds = None;
@@ -311,7 +443,7 @@ impl Sim<'_> {
             if reverse {
                 source = revcomp(&source);
             }
-            let identity = self.plan.identity.0 + self.rng.unit() * (self.plan.identity.1 - self.plan.identity.0);
+            let identity = self.identity.0 + self.rng.unit() * (self.identity.1 - self.identity.0);
             let (copy, substitutions, indels) = mutate(&mut self.rng, &source, identity, self.plan.indels);
             let Some((seq, p)) = self.place(r) else { continue };
             let l = copy.len() as u64;
@@ -324,7 +456,7 @@ impl Sim<'_> {
                 }
             }
             let at = Stretch { comp: r, seq, start: p, end: p + l };
-            self.planted.push(Planted { kind, from, at, reverse, identity, substitutions, indels, holds });
+            self.planted.push(Planted { kind, from, at, reverse, identity, substitutions, indels, holds, when: self.when, lost: false });
             return true;
         }
         false
@@ -467,6 +599,19 @@ pub fn revcomp(s: &[u8]) -> Vec<u8> {
 /// each organelle sequence with an INSDC-style `organelle:` description so
 /// `mmom scan` finds it again.
 pub fn write_fasta(w: &mut impl Write, comps: &Compartments, sim: &Simulated) -> io::Result<()> {
+    write_seqs(w, comps, &sim.seqs)
+}
+
+/// Writes the relative's genome (with a [`Split`]) as [`write_fasta`] writes
+/// the assembly; nothing without one.
+pub fn write_relative(w: &mut impl Write, comps: &Compartments, sim: &Simulated) -> io::Result<()> {
+    match &sim.relative {
+        Some(r) => write_seqs(w, comps, r),
+        None => Ok(()),
+    }
+}
+
+fn write_seqs(w: &mut impl Write, comps: &Compartments, seqs: &[Vec<Vec<u8>>]) -> io::Result<()> {
     for (c, comp) in comps.list.iter().enumerate() {
         let desc = match comp.name.as_str() {
             NUCLEAR => String::new(),
@@ -474,7 +619,7 @@ pub fn write_fasta(w: &mut impl Write, comps: &Compartments, sim: &Simulated) ->
             "plastid" => " organelle: plastid:chloroplast".into(),
             other => format!(" organelle: {other}"),
         };
-        for (s, letters) in sim.seqs[c].iter().enumerate() {
+        for (s, letters) in seqs[c].iter().enumerate() {
             writeln!(w, ">{}{desc}", comp.genome.name(s))?;
             for line in letters.chunks(80) {
                 w.write_all(line)?;
@@ -486,15 +631,18 @@ pub fn write_fasta(w: &mut impl Write, comps: &Compartments, sim: &Simulated) ->
 }
 
 /// Writes the truth table: one row per planted transfer, places 0-based and
-/// half-open in the edited assembly, as mmom's tables give them.
+/// half-open in the edited assembly, as mmom's tables give them. With a
+/// relative, `when` says before or after the split, and `relative` what the
+/// relative has at the recipient's site (`filled`; `empty`; `lost`, empty
+/// though before the split); else both are `-`.
 pub fn write_truth(w: &mut impl Write, comps: &Compartments, sim: &Simulated) -> io::Result<()> {
-    writeln!(w, "id\tkind\tclass\tdonor\tfrom\trecipient\tseq\tstart\tend\tlength\tstrand\tidentity\tsubstitutions\tindels\tholds")?;
+    writeln!(w, "id\tkind\tclass\tdonor\tfrom\trecipient\tseq\tstart\tend\tlength\tstrand\tidentity\tsubstitutions\tindels\tholds\twhen\trelative")?;
     let name = |s: &Stretch| comps.list[s.comp].genome.name(s.seq).to_string();
     for (i, p) in sim.planted.iter().enumerate() {
         let from: Vec<String> = p.from.iter().map(|s| format!("{}:{}-{}", name(s), s.start, s.end)).collect();
         writeln!(
             w,
-            "P{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.2}\t{}\t{}\t{}",
+            "P{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.2}\t{}\t{}\t{}\t{}\t{}",
             i + 1,
             p.kind.name(),
             p.kind.class(),
@@ -510,16 +658,27 @@ pub fn write_truth(w: &mut impl Write, comps: &Compartments, sim: &Simulated) ->
             p.substitutions,
             p.indels,
             p.holds.map_or("-".to_string(), |h| format!("P{}", h + 1)),
+            match p.when {
+                When::Alone => "-",
+                When::Before => "before",
+                When::After => "after",
+            },
+            match (p.when, p.lost) {
+                (When::Alone, _) => "-",
+                (When::Before, false) => "filled",
+                (When::Before, true) => "lost",
+                (When::After, _) => "empty",
+            },
         )?;
     }
     Ok(())
 }
 
 /// xorshift64*, seeded through splitmix64.
-struct Rng(u64);
+pub(crate) struct Rng(u64);
 
 impl Rng {
-    fn new(seed: u64) -> Rng {
+    pub(crate) fn new(seed: u64) -> Rng {
         let mut z = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
         z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
         z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
@@ -532,11 +691,11 @@ impl Rng {
         self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
     }
     /// In 0..n (n > 0).
-    fn below(&mut self, n: u64) -> u64 {
+    pub(crate) fn below(&mut self, n: u64) -> u64 {
         self.next() % n
     }
     /// In [0, 1).
-    fn unit(&mut self) -> f64 {
+    pub(crate) fn unit(&mut self) -> f64 {
         (self.next() >> 11) as f64 / (1u64 << 53) as f64
     }
 }
@@ -675,5 +834,37 @@ mod tests {
                 assert!(a.end + 3000 <= b.start || b.end + 3000 <= a.start, "{a:?} {b:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_relative_has_the_earlier_transfers_and_not_the_later() {
+        let c = comps(true);
+        let split = Split { identity: 95.0, before: 0.5, losses: 0.25, divergence: 0.03 };
+        let plan = Plan { identity: (85.0, 100.0), split: Some(split), ..plan() };
+        let sim = simulate(&c, &plan).unwrap();
+        let rel = sim.relative.as_ref().unwrap();
+        let total = |x: &Vec<Vec<Vec<u8>>>| x.iter().flatten().map(|s| s.len()).sum::<usize>();
+        // the relative lacks the later copies and the lost ones, and nothing else
+        let gone: usize = sim.planted.iter().filter(|p| p.when == When::After || p.lost).map(|p| p.at.len() as usize).sum();
+        assert_eq!(total(&sim.seqs) - total(rel), gone);
+        let before = sim.planted.iter().filter(|p| p.when == When::Before).count();
+        let lost = sim.planted.iter().filter(|p| p.lost).count();
+        assert!(before >= 20 && sim.planted.iter().filter(|p| p.when == When::After).count() >= 20, "{before}");
+        assert_eq!(lost, (before as f64 * 0.25).round() as usize);
+        assert!(sim.planted.iter().all(|p| (p.when == When::Before) == (p.identity <= 95.0)));
+        assert!(sim.planted.iter().all(|p| !p.lost || p.when == When::Before));
+        // substitutions at 3% per base, case kept, N left
+        let mut rng = Rng::new(4);
+        let orig = format!("{}nnnnNNNN", random(&mut rng, 100_000).to_lowercase()).into_bytes();
+        let mut v = vec![vec![orig.clone()]];
+        substitute(&mut rng, &mut v, 0.03);
+        let diff = orig.iter().zip(&v[0][0]).filter(|(x, y)| x != y).count();
+        assert!((2700..3300).contains(&diff), "{diff}");
+        assert!(v[0][0].iter().all(|c| c.is_ascii_lowercase() || *c == b'N') && v[0][0].ends_with(b"nnnnNNNN"));
+        // the same seed, the same relative
+        assert_eq!(simulate(&c, &plan).unwrap().relative, sim.relative);
+        // a split identity outside the identities is refused
+        let bad = Plan { split: Some(Split { identity: 80.0, ..split }), ..plan.clone() };
+        assert!(simulate(&c, &bad).is_err());
     }
 }

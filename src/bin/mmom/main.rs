@@ -115,9 +115,15 @@ struct ScanArgs {
     #[arg(long, default_value = "auto")]
     mosaic_in: String,
     /// Substitutions per site per year separating the two copies of a transfer, to give ages in
-    /// years (events.tsv `age`, ages.tsv)
+    /// years (events.tsv `age`, ages.tsv); without it, a dated relative's implied rate is used
     #[arg(long)]
     rate: Option<f64>,
+    /// A relative's genome to compare each event with, as PATH or PATH=MYA (when the two lineages
+    /// split, in millions of years); repeatable. Its organelles are found by their headers
+    /// (organelle: mitochondrion ...). Gives the relative direction line, relative.tsv and
+    /// relatives.tsv
+    #[arg(long = "relative", value_name = "PATH[=MYA]")]
+    relatives: Vec<String>,
     /// Direction: below this percent identity, a stretch that is a gene in both compartments is
     /// ancient homology, not a transfer
     #[arg(long, default_value_t = 90.0)]
@@ -160,6 +166,19 @@ struct SimulateArgs {
     /// Random seed
     #[arg(long, default_value_t = 1)]
     seed: u64,
+    /// Also make a relative's genome (relative.fa): transfers at or below this percent identity are
+    /// planted before the split (in both genomes), those above after it (in genome.fa only)
+    #[arg(long, value_name = "PERCENT")]
+    split_identity: Option<f64>,
+    /// With --split-identity: the share of each kind planted before the split
+    #[arg(long, default_value_t = 0.5)]
+    before: f64,
+    /// With --split-identity: the share of transfers before the split that the relative loses
+    #[arg(long, default_value_t = 0.0)]
+    losses: f64,
+    /// With --split-identity: substitutions per site made in the relative
+    #[arg(long, default_value_t = 0.03)]
+    relative_divergence: f64,
 }
 
 fn inputs(a: &InputArgs) -> mmom::Result<Inputs> {
@@ -198,6 +217,7 @@ fn provenance(a: &InputArgs, i: &Inputs) -> mmio::Provenance {
         .input(&i.genome)
         .inputs(i.organelles.iter().map(|(_, f)| f))
         .inputs(i.genes.iter().map(|(_, f)| f))
+        .inputs(i.relatives.iter().map(|r| &r.path))
 }
 
 fn describe(c: &Compartments) -> String {
@@ -228,6 +248,9 @@ fn describe_folds(c: &Compartments, f: &Folds) -> String {
 fn scan(a: &ScanArgs) -> mmom::Result<()> {
     let mut i = inputs(&a.input)?;
     add_sets(&mut i, &a.sets)?;
+    for r in &a.relatives {
+        i.relatives.push(mmom::relative::Relative::parse(r)?);
+    }
     let prov = provenance(&a.input, &i);
     let mut opts = Options::default();
     opts.evalue = a.evalue;
@@ -297,7 +320,25 @@ fn scan(a: &ScanArgs) -> mmom::Result<()> {
     if split > 0 {
         eprintln!("mmom: {split} event(s) hold transfers both ways, split where they meet; {} events", events.len());
     }
-    mmom::direction::assign(&comps, &folds, &matches, &genes, &mut events, &opts);
+    let mut relatives = Vec::new();
+    for r in &i.relatives {
+        relatives.push(mmom::relative::compare(&comps, &matches, &events, r, &opts)?);
+    }
+    let votes = mmom::relative::votes(&comps, &events, &relatives);
+    mmom::direction::assign_with(&comps, &folds, &matches, &genes, &mut events, &votes, &opts);
+    for c in &mut relatives {
+        c.fit(&comps, &events);
+        let n = (0..events.len()).filter(|&k| comps.list[events[k].host].is_nuclear()).count();
+        let settled = (0..events.len())
+            .filter(|&k| comps.list[events[k].host].is_nuclear() && matches!(c.sites[k].host, mmom::relative::State::Empty | mmom::relative::State::Filled))
+            .count();
+        let calls = c.sites.iter().filter(|s| matches!(s.call, mmom::relative::Call::ToHost | mmom::relative::Call::ToOther)).count();
+        let step = c.step.map_or("no split found".to_string(), |s| format!("split at divergence {:.4} ({:.4}-{:.4})", s.at, s.low, s.high));
+        eprintln!(
+            "mmom: relative {}: {settled} of {n} nuclear sites empty or filled, {calls} events called either way; {step} ({:.1} s)",
+            c.relative.name, c.seconds
+        );
+    }
     let mut grades = std::collections::BTreeMap::new();
     for e in &events {
         *grades.entry(e.direction.grade).or_insert(0usize) += 1;
@@ -313,7 +354,8 @@ fn scan(a: &ScanArgs) -> mmom::Result<()> {
     let classes: Vec<String> = classes.iter().map(|(k, n)| format!("{n} {k}")).collect();
     eprintln!("mmom: classes: {}", classes.join(", "));
     let mut run = Run::new(comps, folds, matches, genes, events);
-    run.rate = opts.rate;
+    run.rate = opts.rate.or_else(|| relatives.iter().find_map(|c| c.implied_rate()));
+    run.relatives = relatives;
     let written = mmom::output::write_all(&run, &a.out, &prov)?;
     eprintln!("mmom: wrote {} files to {}", written.len(), a.out.display());
     Ok(())
@@ -363,6 +405,14 @@ fn simulate(a: &SimulateArgs) -> mmom::Result<()> {
     plan.indels = a.indels;
     plan.spacing = a.spacing;
     plan.seed = a.seed;
+    if let Some(identity) = a.split_identity {
+        let mut sp = mmom::simulate::Split::default();
+        sp.identity = identity;
+        sp.before = a.before;
+        sp.losses = a.losses;
+        sp.divergence = a.relative_divergence;
+        plan.split = Some(sp);
+    }
     let t = Instant::now();
     let comps = Compartments::read(&i, a.input.threads)?;
     eprintln!("mmom: {} ({:.1} s)", describe(&comps), t.elapsed().as_secs_f64());
@@ -382,6 +432,9 @@ fn simulate(a: &SimulateArgs) -> mmom::Result<()> {
         f(&mut w).and_then(|_| std::io::Write::flush(&mut w)).map_err(err)
     };
     write("genome.fa", &|w| mmom::simulate::write_fasta(w, &comps, &sim))?;
+    if sim.relative.is_some() {
+        write("relative.fa", &|w| mmom::simulate::write_relative(w, &comps, &sim))?;
+    }
     write("truth.tsv", &|w| {
         if prov.wanted(None) {
             prov.write_table(w)?;
@@ -393,7 +446,8 @@ fn simulate(a: &SimulateArgs) -> mmom::Result<()> {
         *counts.entry(p.kind).or_insert(0usize) += 1;
     }
     let counts: Vec<String> = counts.iter().map(|(k, n)| format!("{n} {}", k.name())).collect();
-    eprintln!("mmom: planted {}; wrote genome.fa and truth.tsv to {}", counts.join(", "), a.out.display());
+    let files = if sim.relative.is_some() { "genome.fa, relative.fa" } else { "genome.fa" };
+    eprintln!("mmom: planted {}; wrote {files} and truth.tsv to {}", counts.join(", "), a.out.display());
     Ok(())
 }
 

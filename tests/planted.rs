@@ -282,6 +282,34 @@ fn bad_inputs_are_named() {
 }
 
 /// Rows of a TSV table after any `#` lines, as maps from column to value.
+type Row = std::collections::HashMap<String, String>;
+
+/// The event that finds a planted transfer, as bench/simulate/score.py finds it: one between the
+/// two compartments (hosted by one) covering at least half of the copy, the most covering.
+fn found<'a>(t: &Row, events: &'a [Row]) -> &'a Row {
+    let (s, e): (u64, u64) = (t["start"].parse().unwrap(), t["end"].parse().unwrap());
+    let best = events
+        .iter()
+        .filter_map(|ev| {
+            let mut spans = vec![(ev["host_comp"].clone(), ev["host_seq"].clone(), ev["host_start"].parse::<u64>().unwrap(), ev["host_end"].parse::<u64>().unwrap())];
+            for p in ev["pieces"].split(';') {
+                let f: Vec<&str> = p.split(':').collect();
+                let (a, z) = f[2].split_once('-').unwrap();
+                spans.push((f[0].to_string(), f[1].to_string(), a.parse().unwrap(), z.parse().unwrap()));
+            }
+            let host_ok = ev["host_comp"] == t["donor"] || ev["host_comp"] == t["recipient"];
+            if !host_ok || !spans.iter().any(|x| x.0 == t["donor"]) || !spans.iter().any(|x| x.0 == t["recipient"]) {
+                return None;
+            }
+            let cov: u64 = spans.iter().filter(|x| x.0 == t["recipient"] && x.1 == t["seq"]).map(|x| x.3.min(e).saturating_sub(x.2.max(s))).sum();
+            Some((cov, ev))
+        })
+        .max_by_key(|x| x.0);
+    let (cov, ev) = best.unwrap_or_else(|| panic!("{} not found: {t:?}", t["id"]));
+    assert!(cov * 2 >= e - s, "{} covered {cov} of {}: {t:?}", t["id"], e - s);
+    ev
+}
+
 fn rows(text: &str) -> Vec<std::collections::HashMap<String, String>> {
     let mut lines = text.lines().filter(|l| !l.starts_with('#'));
     let head: Vec<&str> = lines.next().unwrap().split('\t').collect();
@@ -306,26 +334,7 @@ fn simulated_transfers_are_found() {
     let kinds: Vec<&str> = truth.iter().map(|t| t["kind"].as_str()).collect();
     assert_eq!(kinds.len(), 16, "{kinds:?}");
     for t in &truth {
-        let (s, e): (u64, u64) = (t["start"].parse().unwrap(), t["end"].parse().unwrap());
-        let best = events
-            .iter()
-            .filter_map(|ev| {
-                let mut spans = vec![(ev["host_comp"].clone(), ev["host_seq"].clone(), ev["host_start"].parse::<u64>().unwrap(), ev["host_end"].parse::<u64>().unwrap())];
-                for p in ev["pieces"].split(';') {
-                    let f: Vec<&str> = p.split(':').collect();
-                    let (a, z) = f[2].split_once('-').unwrap();
-                    spans.push((f[0].to_string(), f[1].to_string(), a.parse().unwrap(), z.parse().unwrap()));
-                }
-                let host_ok = ev["host_comp"] == t["donor"] || ev["host_comp"] == t["recipient"];
-                if !host_ok || !spans.iter().any(|x| x.0 == t["donor"]) || !spans.iter().any(|x| x.0 == t["recipient"]) {
-                    return None;
-                }
-                let cov: u64 = spans.iter().filter(|x| x.0 == t["recipient"] && x.1 == t["seq"]).map(|x| x.3.min(e).saturating_sub(x.2.max(s))).sum();
-                Some((cov, ev))
-            })
-            .max_by_key(|x| x.0);
-        let (cov, ev) = best.unwrap_or_else(|| panic!("{} not found: {t:?}", t["id"]));
-        assert!(cov * 2 >= e - s, "{} covered {cov} of {}: {t:?}", t["id"], e - s);
+        let ev = found(t, &events);
         // the mosaic line gives a mosaic NUMT its direction without genes. Its class is NUMT, or
         // NUMT+MTPT where a half was drawn from mito DNA holding an MTPT (this genome's own, or a
         // planted one), so the last step is checked
@@ -333,4 +342,58 @@ fn simulated_transfers_are_found() {
             assert_eq!(ev["class"].split('+').next(), Some("NUMT"), "{t:?} {ev:?}");
         }
     }
+}
+
+#[test]
+fn a_relative_dates_and_directs_simulated_transfers() {
+    // a relative split when copies were 95% identical: the transfers before it are in both
+    // genomes, those after in this one only; the relative changed 3% of its bases
+    let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join("planted").join("relative");
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(&base).unwrap();
+    let (b, scan) = (base.to_str().unwrap(), base.join("scan"));
+    // organelles big enough for 20 and 10 insertions 2.5 kb apart, in place of the fixture's
+    let mut r = Rng(0x5151_2026);
+    let (mt, pt) = (base.join("mt.fa"), base.join("pt.fa"));
+    fs::write(&mt, [b">mtbig\n".to_vec(), r.seq(150_000), b"\n".to_vec()].concat()).unwrap();
+    fs::write(&pt, [b">ptbig\n".to_vec(), r.seq(100_000), b"\n".to_vec()].concat()).unwrap();
+    let (mt, pt) = (format!("mito={}", mt.display()), format!("plastid={}", pt.display()));
+    #[rustfmt::skip]
+    mmom(&["simulate", genome().to_str().unwrap(), "--organelle", &mt, "--organelle", &pt, "-o", b,
+        "--kinds", "numt,nupt,mtpt,nuclear-in-mito,mito-in-plastid", "-n", "10", "--length", "300-1500", "--identity", "85-100",
+        "--spacing", "2500", "--seed", "5", "--split-identity", "95", "--no-provenance"]);
+    let relative = format!("{}=10", base.join("relative.fa").display());
+    #[rustfmt::skip]
+    mmom(&["scan", base.join("genome.fa").to_str().unwrap(), "--relative", &relative, "--no-provenance", "-o", scan.to_str().unwrap()]);
+    let truth = rows(&fs::read_to_string(base.join("truth.tsv")).unwrap());
+    let events = rows(&fs::read_to_string(scan.join("events.tsv")).unwrap());
+    let rel = rows(&fs::read_to_string(scan.join("relative.tsv")).unwrap());
+    assert_eq!(truth.len(), 50);
+    let (mut right, mut none, mut wrong) = (0, 0, Vec::new());
+    for t in &truth {
+        let ev = found(t, &events);
+        let r = rel.iter().find(|r| r["event"] == ev["event"]).unwrap();
+        let want = if t["when"] == "after" { format!("{}>{}", t["donor"], t["recipient"]) } else { "older".to_string() };
+        match r["call"].as_str() {
+            c if c == want => right += 1,
+            "-" => none += 1,
+            c => wrong.push(format!("{} {} {}: {c}, {} {}", t["id"], t["kind"], t["when"], r["host_state"], r["other_state"])),
+        }
+        // with no gene sets, the relative line alone gives a later transfer its direction
+        if t["when"] == "after" && r["call"] == want {
+            assert_eq!(ev["class"], t["class"], "{t:?} {ev:?}");
+            assert!(ev["evidence"].contains("relative relative:"), "{ev:?}");
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+    // one (P24) has no call: 296 bases from its sequence's start, it has no left anchor
+    assert!(right >= 48, "{right} right, {none} without a call");
+    // the split on the events' clock (from the 20 NUMTs and NUPTs, whose nucleus received the DNA):
+    // copies 95% identical, a tenth of the changes indels, so near 0.046 substitutions per site
+    let rels = rows(&fs::read_to_string(scan.join("relatives.tsv")).unwrap());
+    let k: f64 = rels[0]["split_divergence"].parse().unwrap();
+    assert!((0.03..0.07).contains(&k), "{rels:?}");
+    let rate: f64 = rels[0]["implied_rate"].parse().unwrap();
+    // both rounded in the table
+    assert!((rate * 10e6 / k - 1.0).abs() < 0.01, "{rels:?}");
 }

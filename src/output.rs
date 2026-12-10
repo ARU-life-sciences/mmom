@@ -20,7 +20,8 @@ use crate::{Compartments, Error, Event, Gene, Match, Result, Run};
 /// Writes every table of `run` into `dir` (created if missing):
 /// `compartments.tsv`, `repeats.tsv`, `genes.tsv` (when genes were called),
 /// `hits.tsv`, `events.tsv`, `events.HOST.bed` for each host compartment with
-/// events, `summary.tsv`, `classes.tsv` and `ages.tsv`. Returns the paths written.
+/// events, `summary.tsv`, `classes.tsv`, `ages.tsv`, and with relatives
+/// `relative.tsv` and `relatives.tsv`. Returns the paths written.
 pub fn write_all(run: &Run, dir: &Path, prov: &Provenance) -> Result<Vec<PathBuf>> {
     std::fs::create_dir_all(dir).map_err(|e| Error::Output { path: dir.into(), source: e })?;
     let mut written = Vec::new();
@@ -52,6 +53,10 @@ pub fn write_all(run: &Run, dir: &Path, prov: &Provenance) -> Result<Vec<PathBuf
     file("summary.tsv", &|w| summary(w, c, &run.folds, &run.matches, &run.events))?;
     file("classes.tsv", &|w| classes(w, c, &run.events))?;
     file("ages.tsv", &|w| ages(w, c, &run.events, run.rate))?;
+    if !run.relatives.is_empty() {
+        file("relative.tsv", &|w| relative(w, c, &run.events, &run.relatives))?;
+        file("relatives.tsv", &|w| relatives(w, c, &run.events, &run.relatives))?;
+    }
     Ok(written)
 }
 
@@ -438,6 +443,101 @@ pub fn summary(w: &mut dyn Write, c: &Compartments, folds: &Folds, matches: &[Ma
             write!(w, "\t{}", at_least[k] - above)?;
         }
         writeln!(w)?;
+    }
+    Ok(())
+}
+
+/// What a relative's call says, in the tables: `DONOR>RECIPIENT`, `older`, or `-`.
+fn call_name(c: &Compartments, e: &Event, s: &crate::relative::Sites) -> String {
+    use crate::relative::Call;
+    let (h, o) = (c.list[e.host].name.as_str(), c.list[s.other_comp].name.as_str());
+    match s.call {
+        Call::ToHost => format!("{o}>{h}"),
+        Call::ToOther => format!("{h}>{o}"),
+        Call::Older => "older".into(),
+        Call::None => "-".into(),
+    }
+}
+
+/// `relative.tsv`: one row per event and relative ([`crate::relative`]): the
+/// host site's state in the relative, the other side's compartment (its
+/// largest piece) and state, the call (`DONOR>RECIPIENT` after the split,
+/// `older`, or `-`), the event's divergence, its age in splits (`K / K*`),
+/// and in years when the split is dated.
+pub fn relative(w: &mut dyn Write, c: &Compartments, evs: &[Event], rel: &[crate::relative::Compared]) -> std::io::Result<()> {
+    writeln!(w, "event\trelative\thost_comp\thost_state\tother_comp\tother_state\tcall\tdivergence\tage_splits\tage_years")?;
+    for (n, e) in evs.iter().enumerate() {
+        for r in rel {
+            let s = &r.sites[n];
+            let splits = r.age_in_splits(e);
+            let years = splits.zip(r.relative.split_mya).map(|(a, t)| a * t * 1e6);
+            writeln!(
+                w,
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                e.id,
+                r.relative.name,
+                c.list[e.host].name,
+                s.host.name(),
+                c.list[s.other_comp].name,
+                s.other.name(),
+                call_name(c, e, s),
+                e.divergence().map_or("-".to_string(), |d| format!("{d:.4}")),
+                splits.map_or("-".to_string(), |a| format!("{a:.3}")),
+                years.map_or("-".to_string(), |y| format!("{y:.0}")),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// `relatives.tsv`: one row per relative: its file, the split's date if
+/// given, the organelles compared, nuclear bases aligned (the windows around
+/// events), how many nuclear events' sites are in each state, the calls
+/// (`to_host`: the host received the DNA after the split; `to_other`: the
+/// other side did; `older`), the anchors' median differences per aligned
+/// column (substitutions and gap bases, as FastGA counts them), the split on the
+/// events' clock (`split_divergence`, `K*`, with its 95% bootstrap interval
+/// and the events fitted), the rate that implies when dated, and seconds.
+pub fn relatives(w: &mut dyn Write, c: &Compartments, evs: &[Event], rel: &[crate::relative::Compared]) -> std::io::Result<()> {
+    use crate::relative::{Call, State};
+    writeln!(
+        w,
+        "relative\tpath\tsplit_mya\torganelles\twindow_bp\tnuclear_events\tfilled\tempty\tdiverged\tunclear\tone\tnone\t\
+         to_host\tto_other\tolder\tflank_divergence\tsplit_divergence\tsplit_low\tsplit_high\tsplit_events\timplied_rate\tseconds"
+    )?;
+    let opt = |x: Option<f64>, f: &dyn Fn(f64) -> String| x.map_or("-".to_string(), f);
+    for r in rel {
+        let nuclear: Vec<usize> = (0..evs.len()).filter(|&n| c.list[evs[n].host].is_nuclear()).collect();
+        let state = |s: State| nuclear.iter().filter(|&&n| r.sites[n].host == s).count();
+        let call = |k: Call| r.sites.iter().filter(|s| s.call == k).count();
+        let orgs: Vec<&str> = r.organelles.iter().map(|&o| c.list[o].name.as_str()).collect();
+        let st = r.step;
+        writeln!(
+            w,
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.1}",
+            r.relative.name,
+            r.relative.path.display(),
+            opt(r.relative.split_mya, &|t| format!("{t}")),
+            if orgs.is_empty() { "-".to_string() } else { orgs.join(",") },
+            r.window_bp,
+            nuclear.len(),
+            state(State::Filled),
+            state(State::Empty),
+            state(State::Diverged),
+            state(State::Unclear),
+            state(State::One),
+            state(State::None),
+            call(Call::ToHost),
+            call(Call::ToOther),
+            call(Call::Older),
+            opt(r.flank_divergence, &|d| format!("{d:.4}")),
+            opt(st.map(|s| s.at), &|d| format!("{d:.4}")),
+            opt(st.map(|s| s.low), &|d| format!("{d:.4}")),
+            opt(st.map(|s| s.high), &|d| format!("{d:.4}")),
+            st.map_or("-".to_string(), |s| s.events.to_string()),
+            opt(r.implied_rate(), &|x| format!("{x:.3e}")),
+            r.seconds,
+        )?;
     }
     Ok(())
 }

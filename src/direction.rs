@@ -144,6 +144,8 @@ pub enum Line {
     Copies,
     /// A plastid-mitochondrion junction carried into the nucleus.
     Junction,
+    /// A relative's genome has one site empty and the other filled ([`crate::relative`]).
+    Relative,
 }
 
 impl Line {
@@ -155,6 +157,7 @@ impl Line {
             Line::Mosaic => "mosaic",
             Line::Copies => "copies",
             Line::Junction => "junction",
+            Line::Relative => "relative",
         }
     }
 }
@@ -314,7 +317,7 @@ fn project(comps: &Compartments, matches: &[Match], e: &Event, place: &Side) -> 
     out
 }
 
-/// Splits the events that hold transfers both ways ([`two_way`]) where the
+/// Splits the events that hold transfers both ways where the
 /// two meet, cutting the alignments over that place in two (appending the
 /// second parts to `matches`) and forming the events again with breaks
 /// there. Returns how many events were split. Run it before [`assign`].
@@ -342,6 +345,15 @@ pub fn split_two_way(comps: &Compartments, folds: &Folds, matches: &mut Vec<Matc
 
 /// Finds the genes each event carries and gives every event its direction.
 pub fn assign(comps: &Compartments, folds: &Folds, matches: &[Match], genes: &[Gene], events: &mut [Event], opts: &Options) {
+    assign_with(comps, folds, matches, genes, events, &[], opts);
+}
+
+/// [`assign`], with more votes for each event (as `events`; empty for none):
+/// the relative line's ([`crate::relative::votes`]). They are dropped for an
+/// event whose organelle stretch at least [`Options::copies_min`] nuclear
+/// events share, where the copies line speaks: each nuclear copy's site
+/// dates that copy, not the transfer.
+pub fn assign_with(comps: &Compartments, folds: &Folds, matches: &[Match], genes: &[Gene], events: &mut [Event], extra: &[Vec<Vote>], opts: &Options) {
     for e in events.iter_mut() {
         e.genes = carried(comps, matches, genes, e, opts);
     }
@@ -379,6 +391,9 @@ pub fn assign(comps: &Compartments, folds: &Folds, matches: &[Match], genes: &[G
                 votes.extend(copies_vote(comps, genes, e, copies[n], opts));
                 if let Some((_, detail)) = &junctions[n] {
                     votes.push(Vote { line: Line::Junction, host_donor: false, detail: detail.clone() });
+                }
+                if copies[n].is_none_or(|(k, _)| k < opts.copies_min) {
+                    votes.extend(extra.get(n).into_iter().flatten().cloned());
                 }
                 let d = match &gene[n].1 {
                     Some(detail) => Direction {

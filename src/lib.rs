@@ -59,6 +59,7 @@ pub mod event;
 pub mod fold;
 pub mod genes;
 pub mod output;
+pub mod relative;
 pub mod search;
 pub mod simulate;
 
@@ -156,14 +157,17 @@ pub struct Run {
     pub genes: Vec<Gene>,
     /// The events, by host compartment, sequence and position.
     pub events: Vec<Event>,
-    /// [`Options::rate`], for the ages in the tables.
+    /// Substitutions per site per year for the ages in the tables:
+    /// [`Options::rate`], else the first dated relative's implied rate.
     pub rate: Option<f64>,
+    /// The relatives compared ([`relative::compare`]).
+    pub relatives: Vec<relative::Compared>,
 }
 
 impl Run {
     /// A run from its parts (for callers that time the stages themselves).
     pub fn new(compartments: Compartments, folds: Folds, matches: Vec<Match>, genes: Vec<Gene>, events: Vec<Event>) -> Run {
-        Run { compartments, folds, matches, genes, events, rate: None }
+        Run { compartments, folds, matches, genes, events, rate: None, relatives: Vec::new() }
     }
 }
 
@@ -179,6 +183,12 @@ pub fn scan(inputs: &Inputs, opts: &Options) -> Result<Run> {
     let mut genes = genes;
     genes.splice(0..0, nuclear);
     direction::split_two_way(&compartments, &folds, &mut matches, &genes, &mut events, opts);
-    direction::assign(&compartments, &folds, &matches, &genes, &mut events, opts);
-    Ok(Run { compartments, folds, matches, genes, events, rate: opts.rate })
+    let mut relatives = inputs.relatives.iter().map(|r| relative::compare(&compartments, &matches, &events, r, opts)).collect::<Result<Vec<_>>>()?;
+    let votes = relative::votes(&compartments, &events, &relatives);
+    direction::assign_with(&compartments, &folds, &matches, &genes, &mut events, &votes, opts);
+    for c in &mut relatives {
+        c.fit(&compartments, &events);
+    }
+    let rate = opts.rate.or_else(|| relatives.iter().find_map(|c| c.implied_rate()));
+    Ok(Run { compartments, folds, matches, genes, events, rate, relatives })
 }

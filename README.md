@@ -47,8 +47,8 @@ mitochondrion is called nuclear), and the nuclear side of an event below 90% ide
 overlap, the best-scoring one is kept with the set it came from, so a plastid gene in the
 mitochondrion is marked as the plastid's.
 
-Each event is then given a direction from five lines of evidence (`src/direction.rs` has the
-details). **Genes**: genes of one side's set (tRNAs left out), scored by bits times the share
+Each event is then given a direction from five lines of evidence, six with a relative's genome
+(`src/direction.rs` has the details). **Genes**: genes of one side's set (tRNAs left out), scored by bits times the share
 carried, winning at twice the other's score; a gene of the other end's set within 100 bases of a
 piece counts too. **Extent**: the pieces cover at least 20% of a compartment (`--extent-min`).
 **Mosaic**: the host locus is built from separate places in one other compartment; only for
@@ -57,7 +57,8 @@ mitochondria rearrange; `--mosaic-in`). **Copies**: at
 least 10 nuclear events (`--copies-min`) share a gene-free stretch of the mitochondrion, so the
 nucleus gave it; by default only when the assembly has a plastid (plant mitochondria take up
 nuclear DNA; plastids almost never do, animal mitochondria don't; `--copies-in`). **Junction**: a nuclear copy spans the end of a plastid stretch in the mitochondrion, so its
-plastid DNA came through the mitochondrion. Lines that agree make the grade (one weak, two
+plastid DNA came through the mitochondrion. **Relative**: a relative's genome has the
+recipient's site empty and the donor's filled (next section). Lines that agree make the grade (one weak, two
 moderate, three strong); lines that disagree make it conflicting; none, unresolved. When each side
 carries only its own compartment's genes below 90% identity (nuclear 18S rRNA and organelle
 `rrn18`, or `atp1` and `atpA`), the event is `homology`: shared ancestry, not a transfer.
@@ -73,12 +74,47 @@ transfer: the plastid gave it (`probable NUPT` or `MTPT`), or in a genome withou
 mitochondrion gave it to the nucleus (`probable NUMT`). This is a prior, not evidence, so the class
 stays `unresolved`; `classes.tsv` counts them apart.
 
+## A relative's genome
+
+```
+mmom scan GENOME.fa.gz -o OUT/ --db DIR --relative RELATIVE.fa.gz[=MYA]
+```
+
+An insertion changes the recipient's site and leaves the donor's as it was, so a relative that
+split from this genome's lineage before the insertion has the recipient's site empty and the
+donor's stretch filled; one that split after has both filled. mmom aligns the relative to the
+genome as FastGA aligns genomes (mmat's `align`): the nucleus only in windows of 20 kb around the
+nuclear events, and each organelle against the relative's of the same name (from its headers).
+Each event's host site and other side (its largest piece; or the largest in an organelle whose site
+is filled, where its pieces lie in two) is then `filled`, `empty`, `diverged` (the flanks far
+apart), `unclear`, `one` (an anchor on one side only) or `none`, from the alignments of at least
+500 bases nearest the site on each side. Host empty and other filled: the host received the DNA
+after the split; host filled and other empty: the other side did; both filled: the transfer is
+older. The first two are the relative line's votes. It doesn't vote where 10 or more nuclear events
+share one stretch of the mitochondrion (the copies line's families), as each nuclear copy's site
+dates that copy, not the transfer.
+
+The share of nuclear sites that are empty falls with the events' divergence, from near all for
+young events to near none for old ones. Where it is one half (`split_divergence`, a logistic fit
+on the log of the divergence over the events whose nucleus received the DNA, with a 95% bootstrap
+interval) is the split on the events' clock, so each event's age can be given in splits. With the
+split's date (`=MYA`, millions of years) that is in years, and the split gives the rate
+(`implied_rate`) that dates every event when `--rate` isn't given. `--relative` repeats; each
+relative is a line of its own, but they vote as one.
+
+`relatives.tsv` also gives `flank_divergence`, the differences per aligned column of the anchors
+(FastGA's, gaps included), which says how far the relative is but is not on the events' clock.
+Sycamore (*Acer pseudoplatanus*, 1.26 Gb) against field maple (*Acer campestre*, 566 Mb) adds 70 s
+on 4 threads (157 Mb of windows) and settles 2182 of 5082 nuclear sites, with the split at a
+divergence of 0.043; carrot against parsnip, a deeper split, adds 83 s and settles 401 of 2822.
+`docs/relative.pdf` has the design and the results; `bench/relative/` the prototype and the checks.
+
 ## How old
 
 Each event's `divergence` is the substitutions per site between its two copies (Jukes-Cantor, from
 the aligned bases; gaps left out). It counts the changes on both copies since the transfer, so with
 the rate of the two lineages together (`--rate`, substitutions per site per year) it gives `age` in
-years. In plants the nuclear copy changes far faster than the organelle one, and in animals the
+years (or the rate a dated relative implies). In plants the nuclear copy changes far faster than the organelle one, and in animals the
 mitochondrial one does, so the rate is the fast copy's. `ages.tsv` bins events by divergence for
 each class: a pile of young events next to a long tail of old ones is the usual shape. Copies made
 within the nucleus after a transfer have the divergence of the transfer plus their own, and
@@ -118,6 +154,8 @@ provenance line (leave it out with `--no-provenance`).
 | `summary.tsv` | host and other compartment: events, how many each way or without a direction, alignments (alternative places left out), bases, the other's folded length, host bases by identity |
 | `classes.tsv` | class (unresolved ones by their probable transfer): events, how many weak, moderate and strong, host bases, median identity and divergence |
 | `ages.tsv` | class and divergence bin: events and host bases, and the bin in years with `--rate` |
+| `relative.tsv` | event and relative (with `--relative`): the host site's state there, the other side tested and its state, the call (`DONOR>RECIPIENT` after the split, `older`, or `-`), divergence, age in splits, and in years when dated |
+| `relatives.tsv` | relative: its file and date, organelles compared, nuclear bases aligned, nuclear sites in each state, calls each way, the anchors' divergence, the split on the events' clock with its interval, the rate it implies, seconds |
 
 ## Measuring it: planted transfers
 
@@ -131,6 +169,13 @@ mitochondrial stretch holding a planted MTPT), NUMT, NUPT and mosaic NUMT. It wr
 assembly (`genome.fa`) and `truth.tsv`, one row per planted transfer with the class mmom should
 give it. `bench/simulate/` scans the result and scores recall and class by kind, length and
 identity (see its README).
+
+`--split-identity 95` also makes a relative's genome (`relative.fa`): transfers at or below 95%
+identity are planted before the split (`--before`, the share of each kind, 0.5), so in both genomes,
+and the rest after it, in `genome.fa` only. The relative loses a share of the earlier copies
+(`--losses`, 0) and takes substitutions at `--relative-divergence` (0.03). `truth.tsv` says for each
+transfer `when` (before or after) and what the relative has at its site (`filled`, `empty`, or
+`lost`).
 
 ## Build
 

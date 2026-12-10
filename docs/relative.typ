@@ -197,3 +197,51 @@ Four choices would shape the build:
 + Ages in years: a split date given with each relative (recommended), a rate (`--rate`, as now), or
   ages only in units of the split.
 + The test pairs beyond the maples: carrot with parsnip, and which animal pair.
+
+= As built
+
+The build took the recommendations, with one step left for later. `mmom scan` takes
+`--relative B.fa.gz` (repeatable), or `--relative B.fa.gz=MYA` with the split's date in millions of
+years; `mmom relative RUN_DIR` is not written yet, since a scan takes only minutes. The relative is
+one line among six, and several relatives vote as one line. Its calls and states go to a table of
+their own, `relative.tsv` (one row per event and relative), not to `events.tsv`, so the latter
+keeps one shape however many relatives are given; `relatives.tsv` has a row per relative. A dated
+relative gives each event's age in years and, through the rate it implies, the ages of `ages.tsv`
+when `--rate` is not given. `ages.tsv` does not yet mark the split.
+
+Two changes came from testing. The split is fitted after the directions are given, and only over
+events whose nucleus received the DNA: nuclear DNA in an organelle has its nuclear site filled in
+the relative however young it is, and in a simulated pair it pulled the split to a third of its
+planted place. And where an event's pieces lie in two organelles (a NUMT of mitochondrial DNA that
+the plastid holds too), the other side tested is the largest piece in an organelle whose site is
+filled, if there is one: the DNA was then somewhere at the split, so an empty nuclear site received
+it after.
+
+`mmom simulate --split-identity 95` makes a relative from the same assembly: half of each kind of
+transfer is planted before the split (at or below 95% identity, so in both genomes), the rest after
+it (in the first genome only), the relative may lose a share of the earlier copies, and it takes 3%
+substitutions. On the test's fixture, ten transfers of each of five kinds, 49 of 50 get the right
+call (`older`, or the planted donor and recipient), and the fiftieth, 296 bases from the start of
+its sequence, has no left anchor and no call. The split falls at a divergence of 0.054 (0.043 to
+0.064) against about 0.046 planted.
+
+#figure(
+  tsv-table(read("../bench/relative/results/mmom_pairs.tsv")),
+  caption: [The two pairs in mmom (4 threads): the nucleus's windows aligned, the nuclear sites
+  empty or filled in the relative, the calls, the split on the events' clock with its 95%
+  bootstrap interval and the events it was fitted to, and the seconds the relative added.],
+) <tab-pairs>
+
+On the maples, mmom repeats the prototype: of the 4,051 events the prototype tested (homology
+left out), 3,924 have the same call, and the rest are a call against none, never a direction
+reversed. The relative line directs 149 events that were unresolved (78 NUPT, 51 NUMT, 15
+nuclear-in-mito, 5 NUMT+NUPT), raises 202 weak events to moderate and 38 moderate to strong, and
+where it votes on an event the other lines had directed it names the same recipient, 241 times of
+241. The share of empty nuclear sites falls from 0.87–0.94 below a divergence of 0.02 to 0.07 or
+less past 0.1, and the fit puts the split at 0.043 (0.039 to 0.047). Carrot against parsnip is a deeper
+split: only 401 of 2,822 nuclear sites settle, nearly every one empty up to a divergence of 0.15,
+and the split falls at 0.25 (0.21 to 0.30) from 214 events, close to where divergence saturates,
+so parsnip is near the limit of a useful relative for carrot. There the line directs 54 unresolved
+events and agrees on the recipient 88 times of 88. In both pairs the only events where the
+relative names another recipient than the other lines (14 and 1) belong to the copies line's
+families, where it does not vote, as designed.

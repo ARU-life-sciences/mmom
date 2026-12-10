@@ -24,3 +24,32 @@ python3 bench/relative/results.py OUT/sides.tsv results/NAME_
 `results/` holds the first pair, sycamore (*Acer pseudoplatanus*, drAcePsed1.hap1.1, 1.26 Gb)
 against field maple (*Acer campestre*, drAceCamp1.1, 566 Mb), from mmom's run of 2026-12-10:
 `acer_speed.tsv` (the ways tried, on 4 threads), `acer_calls.tsv` and `acer_split.tsv`.
+
+## mmom's relative mode against the prototype
+
+`mmom scan A.fa.gz --relative B.fa.gz` now does the above inside the binary. Two scripts check
+it. `compare.py SIDES.tsv RUN_DIR OLD_RUN_DIR` sets mmom's
+`relative.tsv` beside the prototype's `sides.tsv` (which leaves out homology events) and lists the
+classes the relative line changed; `agree.py RUN_DIR OLD_RUN_DIR` sets the relative's calls beside
+the direction the other lines gave in a run without it, and bins the share of empty nuclear sites
+by divergence (events whose nucleus gave the DNA left out, as mmom's fit does).
+
+From the run of 2026-12-10 (4 threads; OLD_RUN_DIR the same scan without `--relative`):
+
+- `acer_mmom_relatives.tsv`, `acer_mmom_split.tsv`, `acer_mmom_vs_prototype.txt`: sycamore against
+  field maple. The events are those of the run without a relative (5095 of 5095). The calls agree
+  with the prototype's for 3924 of 4051 events; the rest are a call against none, never a reversed
+  direction (mmom tests circular organelles doubled, takes a filled organelle site where an event's
+  pieces lie in two, and gives `one` rather than `diverged` where the flanks are more than 20 kb
+  plus the site apart). The relative line directs 149 unresolved events (78 NUPT, 51 NUMT, 15
+  nuclear-in-mito, 5 NUMT+NUPT) and raises 202 weak events to moderate and 38 moderate to strong;
+  where it votes on an event the other lines directed, it names the same recipient (241 of 241).
+- `carrot_mmom_relatives.tsv`, `carrot_mmom_split.tsv`: carrot (*Daucus carota*, drDauCaro2.hap1.1)
+  against parsnip (*Pastinaca sativa*, drPasSati1.hap1.1). A deeper split: 401 of 2822 nuclear
+  sites settled, the share empty near one up to a divergence of 0.15 and crossing one half at
+  0.25 (0.21-0.30), from 214 events. The relative line directs 54 unresolved events, and agrees on
+  the recipient where it votes (88 of 88).
+
+In both, the only events where the relative names another recipient than the other lines (14 and
+1) belong to the copies line's families, where it does not vote: a young nuclear copy of a nuclear
+repeat family has an empty site in the relative though the nucleus gave the DNA.

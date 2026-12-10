@@ -32,6 +32,8 @@ pub struct Inputs {
     /// organelle, as (compartment, file): each organelle is scanned with its
     /// own set.
     pub genes: Vec<(String, PathBuf)>,
+    /// Relatives' genomes to compare each event with ([`crate::relative`]).
+    pub relatives: Vec<crate::relative::Relative>,
 }
 
 impl Inputs {
