@@ -61,7 +61,11 @@
 //! donor, by their direction or by the relative's call, and so runs once
 //! directions are given. A logistic fit of empty against filled on
 //! the log of divergence gives where that share is one half: the split, `K*`,
-//! in the events' own units, with a bootstrap interval. An event of
+//! in the events' own units, with a bootstrap interval. The fit needs
+//! [`SPLIT_MIN`] events of each kind and a split among the events'
+//! divergences, not past them; an end of the interval that lies past the
+//! youngest or oldest event is open (the events don't bound it), and both are
+//! where more than 2.5% of resamples place no split. An event of
 //! divergence `K` is `K / K*` splits old, and with the split's date `T`
 //! about `T K / K*` years: the relative's implied rate, `K* / T`, stands in
 //! for [`Options::rate`](crate::Options::rate) when that isn't given.
@@ -215,10 +219,11 @@ pub struct Sites {
 pub struct Step {
     /// The divergence `K*`.
     pub at: f64,
-    /// Its 95% bootstrap interval.
-    pub low: f64,
-    /// Its upper end.
-    pub high: f64,
+    /// Its 95% bootstrap interval's lower end; `None` (open) where it falls
+    /// below the youngest event in the fit, as the events don't bound it.
+    pub low: Option<f64>,
+    /// Its upper end; `None` (open) where it falls past the oldest event.
+    pub high: Option<f64>,
     /// The events in the fit (nuclear, empty or filled, with a divergence).
     pub events: usize,
 }
@@ -636,13 +641,18 @@ fn step(comps: &Compartments, events: &[Event], sites: &[Sites]) -> Option<Step>
 }
 
 /// The split from (log divergence, empty) points, with its bootstrap
-/// interval; `None` with fewer than [`SPLIT_MIN`] of either class.
+/// interval, each end open where it lies outside the events' divergences,
+/// and both where more than 2.5% of resamples place no split; `None` with
+/// fewer than [`SPLIT_MIN`] of either class, or where the split itself lies
+/// outside the events (the fit would only extrapolate).
 fn fit(data: &[(f64, bool)]) -> Option<Step> {
     let empty = data.iter().filter(|d| d.1).count();
     if empty.min(data.len() - empty) < SPLIT_MIN {
         return None;
     }
-    let at = half(data)?;
+    let (lo, hi) = data.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), d| (a.min(d.0), b.max(d.0)));
+    let (lo, hi) = (lo.exp(), hi.exp());
+    let at = half(data).filter(|&k| (lo..=hi).contains(&k))?;
     let mut rng = crate::simulate::Rng::new(0x5eed);
     let mut boot: Vec<f64> = (0..RESAMPLES)
         .filter_map(|_| {
@@ -650,9 +660,11 @@ fn fit(data: &[(f64, bool)]) -> Option<Step> {
             half(&d)
         })
         .collect();
+    let open = 40 * (RESAMPLES - boot.len()) > RESAMPLES;
     boot.sort_by(f64::total_cmp);
     let q = |p: f64| boot.get(((boot.len() as f64 - 1.0) * p).round() as usize).copied().unwrap_or(at);
-    Some(Step { at, low: q(0.025), high: q(0.975), events: data.len() })
+    let within = |k: f64| (!open && (lo..=hi).contains(&k)).then_some(k);
+    Some(Step { at, low: within(q(0.025)), high: within(q(0.975)), events: data.len() })
 }
 
 /// Where a logistic fit of `y` on `x` (Newton's method, a touch of ridge)
@@ -842,11 +854,24 @@ mod tests {
         assert_eq!(half(&data.iter().map(|&(x, _)| (x, true)).collect::<Vec<_>>()), None);
         // the fit with its interval; none with too few empty sites, however many filled
         let st = fit(&data).unwrap();
-        assert!(st.low < st.at && st.at < st.high && (st.at - k).abs() < 1e-12 && st.events == data.len(), "{st:?}");
+        assert!(st.low.unwrap() < st.at && st.at < st.high.unwrap() && (st.at - k).abs() < 1e-12 && st.events == data.len(), "{st:?}");
         let mut few: Vec<(f64, bool)> = data.iter().filter(|d| !d.1).copied().collect();
         few.extend(data.iter().filter(|d| d.1).take(SPLIT_MIN - 1));
         assert!(half(&few).is_some() && fit(&few).is_none());
         few.extend(data.iter().filter(|d| d.1).skip(SPLIT_MIN - 1).take(1));
         assert!(fit(&few).is_some());
+        // events only up to below the split: it lies past the oldest event, so none
+        let younger: Vec<(f64, bool)> = data.iter().filter(|d| d.0 < 0.045f64.ln()).copied().collect();
+        assert!(half(&younger).is_some_and(|k| k > 0.045) && fit(&younger).is_none(), "{:?}", half(&younger));
+        // green-veined against small white: 29 empty, 6 filled, the split near the oldest event,
+        // and its interval's upper end past it: open
+        let empty = [
+            0.0013, 0.0028, 0.0237, 0.0389, 0.0404, 0.0423, 0.0448, 0.0487, 0.0509, 0.0698, 0.0802, 0.0808, 0.0812, 0.0839, 0.0856, 0.0935, 0.0999, 0.1073,
+            0.1136, 0.1270, 0.1429, 0.1463, 0.1585, 0.1703, 0.1788, 0.1795, 0.1850, 0.2090, 0.2216,
+        ];
+        let filled = [0.0985, 0.1001, 0.1532, 0.1585, 0.1615, 0.3138];
+        let pieris: Vec<(f64, bool)> = empty.iter().map(|&k: &f64| (k.ln(), true)).chain(filled.iter().map(|&k: &f64| (k.ln(), false))).collect();
+        let st = fit(&pieris).unwrap();
+        assert!((st.at - 0.2625).abs() < 1e-3 && st.low.is_some_and(|l| (0.15..0.17).contains(&l)) && st.high.is_none(), "{st:?}");
     }
 }

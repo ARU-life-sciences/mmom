@@ -342,7 +342,15 @@ fn scan(a: &ScanArgs, m: &ArgMatches, saved: Option<&mmom::state::Saved>) -> mmo
             .filter(|&k| comps.list[events[k].host].is_nuclear() && matches!(c.sites[k].host, mmom::relative::State::Empty | mmom::relative::State::Filled))
             .count();
         let calls = c.sites.iter().filter(|s| matches!(s.call, mmom::relative::Call::ToHost | mmom::relative::Call::ToOther)).count();
-        let step = c.step.map_or("no split found".to_string(), |s| format!("split at divergence {:.4} ({:.4}-{:.4})", s.at, s.low, s.high));
+        let step = c.step.map_or("no split found".to_string(), |s| {
+            let range = match (s.low, s.high) {
+                (Some(l), Some(h)) => format!("{l:.4}-{h:.4}"),
+                (Some(l), None) => format!("{l:.4} or more"),
+                (None, Some(h)) => format!("{h:.4} or less"),
+                (None, None) => "open".to_string(),
+            };
+            format!("split at divergence {:.4} (95%: {range})", s.at)
+        });
         eprintln!(
             "mmom: relative {}: {settled} of {n} nuclear sites empty or filled, {calls} events called either way; {step} ({:.1} s)",
             c.relative.name, c.seconds

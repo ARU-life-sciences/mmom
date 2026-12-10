@@ -552,8 +552,8 @@ pub fn relatives(w: &mut dyn Write, c: &Compartments, evs: &[Event], rel: &[crat
             call(Call::Older),
             opt(r.flank_divergence, &|d| format!("{d:.4}")),
             opt(st.map(|s| s.at), &|d| format!("{d:.4}")),
-            opt(st.map(|s| s.low), &|d| format!("{d:.4}")),
-            opt(st.map(|s| s.high), &|d| format!("{d:.4}")),
+            opt(st.and_then(|s| s.low), &|d| format!("{d:.4}")),
+            opt(st.and_then(|s| s.high), &|d| format!("{d:.4}")),
             st.map_or("-".to_string(), |s| s.events.to_string()),
             opt(r.implied_rate(), &|x| format!("{x:.3e}")),
         )?;

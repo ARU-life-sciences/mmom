@@ -1,2 +1,2 @@
 relative	split_mya	organelles	window_bp	nuclear_events	filled	empty	diverged	unclear	one	none	to_host	to_other	older	flank_divergence	split_divergence	split_low	split_high	split_events	implied_rate
-GCA_965261305.1	-	mito	3583588	159	90	5	39	3	22	0	5	0	90	0.0457	0.0224	0.0043	0.0377	95	-
+GCA_965261305.1	-	mito	3583588	159	90	5	39	3	22	0	5	0	90	0.0457	0.0224	-	-	95	-

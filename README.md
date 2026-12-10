@@ -98,7 +98,8 @@ dates that copy, not the transfer.
 The share of nuclear sites that are empty falls with the events' divergence, from near all for
 young events to near none for old ones. Where it is one half (`split_divergence`, a logistic fit
 on the log of the divergence over the events whose nucleus received the DNA, with a 95% bootstrap
-interval; at least 5 empty and 5 filled sites) is the split on the events' clock, so each event's age can be given in splits. With the
+interval, `-` at an end that lies past the youngest or oldest event; at least 5 empty and 5 filled
+sites, and a split among the events' divergences) is the split on the events' clock, so each event's age can be given in splits. With the
 split's date (`=MYA`, millions of years) that is in years, and the split gives the rate
 (`implied_rate`) that dates every event when `--rate` isn't given. `--relative` repeats; each
 relative is a line of its own, but they vote as one.

@@ -100,7 +100,9 @@ mitochondrion keeps its order.
   The two youngest NUMTs, 7.3 and 6.1 kb at 98 and 99% identity, 13 kb apart, are empty; from a
   divergence of 0.03 on nearly every site is filled, and the other three empty ones (0.056 to
   0.096, among 57 filled) are more likely losses in *B. lucorum*. The split can only fall in the
-  gap: 0.022 (0.004 to 0.038), below the anchors' differences (0.046), as no NUMT dates it closer.
+  gap: 0.022, below the anchors' differences (0.046), as no NUMT dates it closer. Its interval is
+  open at both ends: more than 2.5% of bootstrap resamples, those without the two young NUMTs,
+  place no split (it read 0.004 to 0.038 before open ends; the lower end lay below every event).
 - `vespula_mmom_*`: common wasp (*Vespula vulgaris*, iyVesVulg1.1, 188 Mb) against the German wasp
   (*V. germanica*). 12 NUMTs, 10 settled: all old (0.12 to 0.26) and filled but one young one
   (110 bp at 93.6%), which is empty. No split.
@@ -109,7 +111,7 @@ mitochondrion keeps its order.
   settle, 29 empty up to a divergence of 0.22 and 6 filled: most of the NUMTs came after the
   split. The relative line agrees with the genes line on all 29 and raises them from weak to
   moderate. The split falls at 0.26, near the oldest events, and its bootstrap interval runs past
-  them (0.16 to 2.87): the fit extrapolates beyond the data, and the upper bound means nothing.
+  the oldest (to 2.87 before open ends): mmom now reports it as 0.16 or more, `split_high` `-`.
 
 ## Sites with other DNA: the empty rule
 

@@ -272,12 +272,14 @@ Three insect pairs follow the same pattern, with fewer and smaller NUMTs, and th
 takes seconds on genomes of 200 to 400 Mb. In each, every event's mitochondrial side is filled but
 one, as an animal mitochondrion keeps its order. The buff-tailed bumblebee has 159 NUMTs; against
 the white-tailed, 95 sites settle and only the two youngest, 7.3 and 6.1 kb at 98 to 99% identity,
-are clearly younger than the split, so it can only be placed in the gap after them, at 0.022 (0.004
-to 0.038). The common wasp's 12 NUMTs are old but one. The green-veined white against the small
+are clearly younger than the split, so it can only be placed in the gap after them, at 0.022, with
+an interval open at both ends: resamples without those two place no split. The common wasp's 12 NUMTs are old but one. The green-veined white against the small
 white is the reverse: 29 of 35 settled sites are empty, up to a divergence of 0.22, so most of its
 NUMTs came after the split, and the relative line directs all 29 as the genes do. Its split, at
-0.26, sits near the oldest events, and the bootstrap interval runs past them to 2.87, which is the
-fit extrapolating beyond the data rather than a bound.
+0.26, sits near the oldest events, and the bootstrap interval ran past them, to 2.87, the fit
+extrapolating beyond the data. So an end of the interval past the youngest or oldest event is now
+open (`-` in `relatives.tsv`; here 0.16 or more), both ends are open where more than 2.5% of
+resamples place no split, and a split that itself lies past the events is not placed.
 
 == Sites with other DNA in the relative
 
