@@ -60,3 +60,27 @@ relative gave the same 12 tables as `scan --relative` for both pairs (the older 
 column, since dropped from `relatives.tsv`, left out). On 4 threads, sycamore's scan took 89 s
 and `mmom relative` 111 s, almost all of it the comparison with field maple; carrot's scan took
 40 s and `mmom relative` 114 s. The state files are 1.5 and 1.1 MB.
+
+## Animal pairs
+
+Two mammal pairs from ToL, each a plain scan with the Chordata gene set
+(`/software/team301/mmom-db/metazoa/Chordata`) then `mmom relative` (4 threads; 2026-12-10):
+
+- `bat_mmom_relatives.tsv`, `bat_mmom_split.tsv`: common pipistrelle (*Pipistrellus pipistrellus*,
+  mPipPip2.hap1.2, 1.9 Gb) against the soprano pipistrelle (*P. pygmaeus*, mPipPyg2.hap1.2), sister
+  species. The scan finds 28 events (24 NUMT, 4 unresolved) in 16 s; all 28 nuclear sites settle,
+  26 filled and 2 empty (two short NUMTs, 192 and 227 bp, at divergences 0.15 and 0.11, called
+  mito>nuclear; one gene-free and resolved by this). Two empty sites place no split: mmom now asks
+  for at least 5 empty and 5 filled (`relative::SPLIT_MIN`); before that rule the fit gave 0.025
+  with an interval of 0.0007 to 0.16.
+- `squirrel_mmom_relatives.tsv`, `squirrel_mmom_split.tsv`: red squirrel (*Sciurus vulgaris*,
+  mSciVul1.2, 2.9 Gb) against grey squirrel (*S. carolinensis*, mSciCar1.2). 102 events (94 NUMT,
+  8 unresolved) in 27 s; 91 sites settle, 8 empty. Every NUMT below a divergence of 0.15 that
+  settles is empty and all but one above it filled, and the split falls at 0.142 (0.105 to 0.157),
+  about three times the anchors' differences (0.051), as the fast mitochondrial copy would make it.
+  The relative line agrees with the gene line where both speak (7 of 7) and resolves one event.
+  The youngest NUMT, 14.3 kb at 97.8% identity, is `unclear` in the grey squirrel (part of it
+  aligns there); the one empty site above the split (69% identity) is more likely a loss in the
+  grey squirrel than a young insertion, which still gives the right direction.
+
+`mmom relative` took 57-75 s for the bats and 87-104 s for the squirrels, at most 2.8 GB.

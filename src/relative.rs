@@ -536,6 +536,11 @@ pub fn votes(comps: &Compartments, events: &[Event], compared: &[Compared]) -> V
 /// Bootstrap resamples for the step's interval.
 const RESAMPLES: usize = 200;
 
+/// The fewest empty sites, and the fewest filled ones, to place the split:
+/// fewer and a logistic fit says nothing (a pair of sister bats, with 2 empty
+/// sites of 28, gave an interval two hundredfold wide).
+pub const SPLIT_MIN: usize = 5;
+
 /// The split on the events' clock: a logistic fit of empty (against filled)
 /// nuclear sites on the log of the events' divergence, where it is one half;
 /// events whose host gave the DNA left out.
@@ -547,7 +552,17 @@ fn step(comps: &Compartments, events: &[Event], sites: &[Sites]) -> Option<Step>
         .filter(|(e, s)| s.call != Call::ToOther && !e.direction.donors.contains(&e.host))
         .filter_map(|(e, s)| Some((e.divergence()?.max(1e-3).ln(), s.host == State::Empty)))
         .collect();
-    let at = half(&data)?;
+    fit(&data)
+}
+
+/// The split from (log divergence, empty) points, with its bootstrap
+/// interval; `None` with fewer than [`SPLIT_MIN`] of either class.
+fn fit(data: &[(f64, bool)]) -> Option<Step> {
+    let empty = data.iter().filter(|d| d.1).count();
+    if empty.min(data.len() - empty) < SPLIT_MIN {
+        return None;
+    }
+    let at = half(data)?;
     let mut rng = crate::simulate::Rng::new(0x5eed);
     let mut boot: Vec<f64> = (0..RESAMPLES)
         .filter_map(|_| {
@@ -676,5 +691,13 @@ mod tests {
         assert_eq!(half(&up), None);
         assert_eq!(half(&data[..10]), None);
         assert_eq!(half(&data.iter().map(|&(x, _)| (x, true)).collect::<Vec<_>>()), None);
+        // the fit with its interval; none with too few empty sites, however many filled
+        let st = fit(&data).unwrap();
+        assert!(st.low < st.at && st.at < st.high && (st.at - k).abs() < 1e-12 && st.events == data.len(), "{st:?}");
+        let mut few: Vec<(f64, bool)> = data.iter().filter(|d| !d.1).copied().collect();
+        few.extend(data.iter().filter(|d| d.1).take(SPLIT_MIN - 1));
+        assert!(half(&few).is_some() && fit(&few).is_none());
+        few.extend(data.iter().filter(|d| d.1).skip(SPLIT_MIN - 1).take(1));
+        assert!(fit(&few).is_some());
     }
 }

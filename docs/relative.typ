@@ -235,7 +235,8 @@ its sequence, has no left anchor and no call. The split falls at a divergence of
 
 #figure(
   tsv-table(read("../bench/relative/results/mmom_pairs.tsv")),
-  caption: [The two pairs in mmom (4 threads): the nucleus's windows aligned, the nuclear sites
+  caption: [The pairs in mmom (4 threads; the plants' times from `scan --relative`, the mammals'
+  from `mmom relative`): the nucleus's windows aligned, the nuclear sites
   empty or filled in the relative, the calls, the split on the events' clock with its 95%
   bootstrap interval and the events it was fitted to, and the seconds the relative added.],
 ) <tab-pairs>
@@ -253,3 +254,14 @@ so parsnip is near the limit of a useful relative for carrot. There the line dir
 events and agrees on the recipient 88 times of 88. In both pairs the only events where the
 relative names another recipient than the other lines (14 and 1) belong to the copies line's
 families, where it does not vote, as designed.
+
+Two mammal pairs test the animal side, where NUMTs are few and the mitochondrial copy changes
+fastest. Red squirrel against grey squirrel: the scan finds 102 events (94 NUMT), 91 of their
+nuclear sites settle, and 7 of the 8 empty ones are all the settled NUMTs below a divergence of
+0.15; the eighth, at 69% identity, was more likely lost in the grey squirrel. The split falls at 0.142
+(0.105 to 0.157), about three times the anchors' differences, as a mitochondrial clock several
+times the nuclear one would place it; the relative line agrees with the genes line 7 times of 7
+and resolves one event. The youngest NUMT, 14.3 kb at 97.8% identity, is `unclear` in the grey
+squirrel, which shows the limit of reading a site from flanks. Two sister pipistrelles settle all
+28 sites but only 2 are empty, and a fit on two events gave a split with an interval two hundredfold
+wide; mmom now places a split only with at least 5 empty and 5 filled sites.

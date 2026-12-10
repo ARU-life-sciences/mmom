@@ -97,7 +97,7 @@ dates that copy, not the transfer.
 The share of nuclear sites that are empty falls with the events' divergence, from near all for
 young events to near none for old ones. Where it is one half (`split_divergence`, a logistic fit
 on the log of the divergence over the events whose nucleus received the DNA, with a 95% bootstrap
-interval) is the split on the events' clock, so each event's age can be given in splits. With the
+interval; at least 5 empty and 5 filled sites) is the split on the events' clock, so each event's age can be given in splits. With the
 split's date (`=MYA`, millions of years) that is in years, and the split gives the rate
 (`implied_rate`) that dates every event when `--rate` isn't given. `--relative` repeats; each
 relative is a line of its own, but they vote as one.
@@ -120,6 +120,8 @@ replaces it, to add its date.
 Sycamore (*Acer pseudoplatanus*, 1.26 Gb) against field maple (*Acer campestre*, 566 Mb) adds 70 s
 on 4 threads (157 Mb of windows) and settles 2182 of 5082 nuclear sites, with the split at a
 divergence of 0.043; carrot against parsnip, a deeper split, adds 83 s and settles 401 of 2822.
+In mammals, red against grey squirrel settles 91 of 102 NUMT sites (8 young) with the split at
+0.142, and two sister pipistrelles settle all 28 but find only 2 young NUMTs, too few to place it.
 `docs/relative.pdf` has the design and the results; `bench/relative/` the prototype and the checks.
 
 ## How old
