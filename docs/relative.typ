@@ -202,7 +202,13 @@ Four choices would shape the build:
 
 The build took the recommendations, with one step left for later. `mmom scan` takes
 `--relative B.fa.gz` (repeatable), or `--relative B.fa.gz=MYA` with the split's date in millions of
-years; `mmom relative RUN_DIR` is not written yet, since a scan takes only minutes. The relative is
+years, and `mmom relative RUN_DIR B.fa.gz` adds a relative to a finished run. For that, every scan
+keeps its slow steps' results in `state.tsv` (the search's alignments and the gene calls, exactly,
+with the scan's arguments and a fingerprint of each compartment's sequences); `mmom relative` reads
+the assembly again, checks it against the fingerprints, and runs the rest of the scan with the
+relatives added, so its tables are those `scan --relative` writes, byte for byte (so the test
+finds; on the two pairs below, all 12 tables the same). It saves the scan's own time, 40 to 90
+seconds on these genomes on four threads, more on larger ones; the comparison itself stays. The relative is
 one line among six, and several relatives vote as one line. Its calls and states go to a table of
 their own, `relative.tsv` (one row per event and relative), not to `events.tsv`, so the latter
 keeps one shape however many relatives are given; `relatives.tsv` has a row per relative. A dated

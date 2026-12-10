@@ -53,3 +53,10 @@ From the run of 2026-12-10 (4 threads; OLD_RUN_DIR the same scan without `--rela
 In both, the only events where the relative names another recipient than the other lines (14 and
 1) belong to the copies line's families, where it does not vote: a young nuclear copy of a nuclear
 repeat family has an empty site in the relative though the nucleus gave the DNA.
+
+`same.py ADDED_DIR SCANNED_DIR` checks `mmom relative` against `scan --relative`: every table the
+same, the provenance line left out. On 2026-12-10, a plain scan then `mmom relative` with the
+relative gave the same 12 tables as `scan --relative` for both pairs (the older run's `seconds`
+column, since dropped from `relatives.tsv`, left out). On 4 threads, sycamore's scan took 89 s
+and `mmom relative` 111 s, almost all of it the comparison with field maple; carrot's scan took
+40 s and `mmom relative` 114 s. The state files are 1.5 and 1.1 MB.

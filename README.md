@@ -102,6 +102,19 @@ split's date (`=MYA`, millions of years) that is in years, and the split gives t
 (`implied_rate`) that dates every event when `--rate` isn't given. `--relative` repeats; each
 relative is a line of its own, but they vote as one.
 
+A relative can also be added to a finished run, without searching again:
+
+```
+mmom relative OUT/ RELATIVE.fa.gz[=MYA] [-o NEW/]
+```
+
+Every scan keeps what its slow steps found (the search's alignments and the gene calls, exactly)
+in `state.tsv`, with its arguments and a fingerprint of the assembly's sequences. `mmom relative`
+reads the assembly again (it must be unchanged, and where the scan found it), takes the rest from
+the state, and rewrites the run's tables (or writes them to `-o`) as `scan --relative` would have:
+byte for byte, apart from the provenance line. Relatives join those the run has; giving one again
+replaces it, to add its date.
+
 `relatives.tsv` also gives `flank_divergence`, the differences per aligned column of the anchors
 (FastGA's, gaps included), which says how far the relative is but is not on the events' clock.
 Sycamore (*Acer pseudoplatanus*, 1.26 Gb) against field maple (*Acer campestre*, 566 Mb) adds 70 s
@@ -155,7 +168,8 @@ provenance line (leave it out with `--no-provenance`).
 | `classes.tsv` | class (unresolved ones by their probable transfer): events, how many weak, moderate and strong, host bases, median identity and divergence |
 | `ages.tsv` | class and divergence bin: events and host bases, and the bin in years with `--rate` |
 | `relative.tsv` | event and relative (with `--relative`): the host site's state there, the other side tested and its state, the call (`DONOR>RECIPIENT` after the split, `older`, or `-`), divergence, age in splits, and in years when dated |
-| `relatives.tsv` | relative: its file and date, organelles compared, nuclear bases aligned, nuclear sites in each state, calls each way, the anchors' divergence, the split on the events' clock with its interval, the rate it implies, seconds |
+| `state.tsv` | not a table: what `mmom relative` needs (the scan's arguments and directory, the compartments' fingerprints, the search's alignments and the gene calls) |
+| `relatives.tsv` | relative: its file and date, organelles compared, nuclear bases aligned, nuclear sites in each state, calls each way, the anchors' divergence, the split on the events' clock with its interval, the rate it implies |
 
 ## Measuring it: planted transfers
 

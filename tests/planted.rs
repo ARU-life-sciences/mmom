@@ -245,7 +245,7 @@ fn same_tables_at_any_thread_count() {
     let names: Vec<&str> = seen[0].iter().map(|(n, _)| n.as_str()).collect();
     assert_eq!(
         names,
-        ["ages.tsv", "classes.tsv", "compartments.tsv", "events.mito.bed", "events.nuclear.bed", "events.tsv", "hits.tsv", "repeats.tsv", "summary.tsv"]
+        ["ages.tsv", "classes.tsv", "compartments.tsv", "events.mito.bed", "events.nuclear.bed", "events.tsv", "hits.tsv", "repeats.tsv", "state.tsv", "summary.tsv"]
     );
     assert_eq!(seen[0], seen[1], "tables differ between 1 and 4 threads");
 }
@@ -344,24 +344,35 @@ fn simulated_transfers_are_found() {
     }
 }
 
+/// A simulated pair, made once: `genome.fa`, `relative.fa` and `truth.tsv` in the directory
+/// returned. A relative split when copies were 95% identical: the transfers before it are in both
+/// genomes, those after in this one only; the relative changed 3% of its bases.
+fn pair() -> PathBuf {
+    static PATH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    PATH.get_or_init(|| {
+        let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join("planted").join("pair");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        // organelles big enough for 20 and 10 insertions 2.5 kb apart, in place of the fixture's
+        let mut r = Rng(0x5151_2026);
+        let (mt, pt) = (base.join("mt.fa"), base.join("pt.fa"));
+        fs::write(&mt, [b">mtbig\n".to_vec(), r.seq(150_000), b"\n".to_vec()].concat()).unwrap();
+        fs::write(&pt, [b">ptbig\n".to_vec(), r.seq(100_000), b"\n".to_vec()].concat()).unwrap();
+        let (mt, pt) = (format!("mito={}", mt.display()), format!("plastid={}", pt.display()));
+        #[rustfmt::skip]
+        mmom(&["simulate", genome().to_str().unwrap(), "--organelle", &mt, "--organelle", &pt, "-o", base.to_str().unwrap(),
+            "--kinds", "numt,nupt,mtpt,nuclear-in-mito,mito-in-plastid", "-n", "10", "--length", "300-1500", "--identity", "85-100",
+            "--spacing", "2500", "--seed", "5", "--split-identity", "95", "--no-provenance"]);
+        base
+    })
+    .clone()
+}
+
 #[test]
 fn a_relative_dates_and_directs_simulated_transfers() {
-    // a relative split when copies were 95% identical: the transfers before it are in both
-    // genomes, those after in this one only; the relative changed 3% of its bases
-    let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join("planted").join("relative");
-    let _ = fs::remove_dir_all(&base);
-    fs::create_dir_all(&base).unwrap();
-    let (b, scan) = (base.to_str().unwrap(), base.join("scan"));
-    // organelles big enough for 20 and 10 insertions 2.5 kb apart, in place of the fixture's
-    let mut r = Rng(0x5151_2026);
-    let (mt, pt) = (base.join("mt.fa"), base.join("pt.fa"));
-    fs::write(&mt, [b">mtbig\n".to_vec(), r.seq(150_000), b"\n".to_vec()].concat()).unwrap();
-    fs::write(&pt, [b">ptbig\n".to_vec(), r.seq(100_000), b"\n".to_vec()].concat()).unwrap();
-    let (mt, pt) = (format!("mito={}", mt.display()), format!("plastid={}", pt.display()));
-    #[rustfmt::skip]
-    mmom(&["simulate", genome().to_str().unwrap(), "--organelle", &mt, "--organelle", &pt, "-o", b,
-        "--kinds", "numt,nupt,mtpt,nuclear-in-mito,mito-in-plastid", "-n", "10", "--length", "300-1500", "--identity", "85-100",
-        "--spacing", "2500", "--seed", "5", "--split-identity", "95", "--no-provenance"]);
+    let base = pair();
+    let scan = Path::new(env!("CARGO_TARGET_TMPDIR")).join("planted").join("relative");
+    let _ = fs::remove_dir_all(&scan);
     let relative = format!("{}=10", base.join("relative.fa").display());
     #[rustfmt::skip]
     mmom(&["scan", base.join("genome.fa").to_str().unwrap(), "--relative", &relative, "--no-provenance", "-o", scan.to_str().unwrap()]);
@@ -396,4 +407,53 @@ fn a_relative_dates_and_directs_simulated_transfers() {
     let rate: f64 = rels[0]["implied_rate"].parse().unwrap();
     // both rounded in the table
     assert!((rate * 10e6 / k - 1.0).abs() < 0.01, "{rels:?}");
+}
+
+#[test]
+fn a_relative_added_to_a_finished_run_is_as_if_scanned_with_it() {
+    let base = pair();
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("planted").join("added");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let (plain, with, added) = (dir.join("plain"), dir.join("with"), dir.join("added"));
+    let relative = format!("{}=10", base.join("relative.fa").display());
+    // scanned from the pair's directory, the assembly named from there
+    let scan_in = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_mmom")).current_dir(&base).args(args).output().unwrap();
+        assert!(out.status.success(), "mmom {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    scan_in(&["scan", "genome.fa", "--no-provenance", "-o", plain.to_str().unwrap()]);
+    scan_in(&["scan", "genome.fa", "--relative", &relative, "--no-provenance", "-o", with.to_str().unwrap()]);
+    let out = mmom(&["relative", plain.to_str().unwrap(), &relative, "--no-provenance", "-o", added.to_str().unwrap()]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("as the scan found them") && !err.contains("alignments kept"), "{err}");
+    // the same tables, state.tsv too
+    let (a, w) = (tables(&added), tables(&with));
+    assert_eq!(a.iter().map(|t| &t.0).collect::<Vec<_>>(), w.iter().map(|t| &t.0).collect::<Vec<_>>());
+    for ((name, x), (_, y)) in a.iter().zip(&w) {
+        assert!(x == y, "{name} differs from the scan with the relative");
+    }
+    assert!(a.iter().any(|t| t.0 == "state.tsv") && a.iter().any(|t| t.0 == "relatives.tsv"));
+    // in place, the same relative dated again: replaced, not added
+    let again = format!("{}=12", base.join("relative.fa").display());
+    mmom(&["relative", added.to_str().unwrap(), &again, "--no-provenance"]);
+    let rels = rows(&fs::read_to_string(added.join("relatives.tsv")).unwrap());
+    assert_eq!((rels.len(), rels[0]["split_mya"].as_str()), (1, "12"), "{rels:?}");
+    let state = fs::read_to_string(added.join("state.tsv")).unwrap();
+    assert_eq!(state.lines().filter(|l| l.starts_with("arg\t--relative=")).count(), 1, "{state}");
+    // no state, or another assembly at the scan's path: refused
+    let no = Command::new(env!("CARGO_BIN_EXE_mmom")).args(["relative", dir.to_str().unwrap(), &relative]).output().unwrap();
+    assert!(!no.status.success() && String::from_utf8_lossy(&no.stderr).contains("no state.tsv"));
+    let copy = dir.join("copy.fa");
+    fs::copy(base.join("genome.fa"), &copy).unwrap();
+    let copied = dir.join("copied");
+    mmom(&["scan", copy.to_str().unwrap(), "--no-provenance", "-o", copied.to_str().unwrap()]);
+    let text = fs::read_to_string(&copy).unwrap();
+    let at = text.find("\nACGT").map_or(text.len() / 2, |i| i + 1);
+    let changed = format!("{}T{}", &text[..at], &text[at + 1..]);
+    assert_ne!(changed, text);
+    fs::write(&copy, changed).unwrap();
+    let no = Command::new(env!("CARGO_BIN_EXE_mmom")).args(["relative", copied.to_str().unwrap(), &relative]).output().unwrap();
+    let e = String::from_utf8_lossy(&no.stderr);
+    assert!(!no.status.success() && e.contains("not the one scanned"), "{e}");
 }

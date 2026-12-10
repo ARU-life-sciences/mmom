@@ -497,13 +497,14 @@ pub fn relative(w: &mut dyn Write, c: &Compartments, evs: &[Event], rel: &[crate
 /// other side did; `older`), the anchors' median differences per aligned
 /// column (substitutions and gap bases, as FastGA counts them), the split on the
 /// events' clock (`split_divergence`, `K*`, with its 95% bootstrap interval
-/// and the events fitted), the rate that implies when dated, and seconds.
+/// and the events fitted), and the rate that implies when dated. (The
+/// seconds taken are in the scan's messages, so the table repeats exactly.)
 pub fn relatives(w: &mut dyn Write, c: &Compartments, evs: &[Event], rel: &[crate::relative::Compared]) -> std::io::Result<()> {
     use crate::relative::{Call, State};
     writeln!(
         w,
         "relative\tpath\tsplit_mya\torganelles\twindow_bp\tnuclear_events\tfilled\tempty\tdiverged\tunclear\tone\tnone\t\
-         to_host\tto_other\tolder\tflank_divergence\tsplit_divergence\tsplit_low\tsplit_high\tsplit_events\timplied_rate\tseconds"
+         to_host\tto_other\tolder\tflank_divergence\tsplit_divergence\tsplit_low\tsplit_high\tsplit_events\timplied_rate"
     )?;
     let opt = |x: Option<f64>, f: &dyn Fn(f64) -> String| x.map_or("-".to_string(), f);
     for r in rel {
@@ -514,7 +515,7 @@ pub fn relatives(w: &mut dyn Write, c: &Compartments, evs: &[Event], rel: &[crat
         let st = r.step;
         writeln!(
             w,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.1}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             r.relative.name,
             r.relative.path.display(),
             opt(r.relative.split_mya, &|t| format!("{t}")),
@@ -536,7 +537,6 @@ pub fn relatives(w: &mut dyn Write, c: &Compartments, evs: &[Event], rel: &[crat
             opt(st.map(|s| s.high), &|d| format!("{d:.4}")),
             st.map_or("-".to_string(), |s| s.events.to_string()),
             opt(r.implied_rate(), &|x| format!("{x:.3e}")),
-            r.seconds,
         )?;
     }
     Ok(())

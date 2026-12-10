@@ -62,6 +62,7 @@ pub mod output;
 pub mod relative;
 pub mod search;
 pub mod simulate;
+pub mod state;
 
 pub use compartment::{Compartment, Compartments, Inputs, NUCLEAR};
 pub use error::{Error, Result};
