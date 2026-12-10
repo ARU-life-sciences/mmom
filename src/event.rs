@@ -19,7 +19,7 @@ use crate::fold::{Folds, Place, places_len, shared};
 use crate::{Compartments, Match};
 
 /// Alignments merged on the host side.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 #[non_exhaustive]
 pub struct Event {
     /// `E1`, `E2`, ... in output order (by host compartment, sequence, start).
@@ -57,6 +57,8 @@ pub struct Event {
     pub matches: u64,
     /// Alignment columns over all pieces.
     pub columns: u64,
+    /// Mismatching columns over all pieces.
+    pub mismatches: u64,
     /// The smallest e-value of a piece.
     pub evalue: f64,
     /// The genes its pieces carry ([`direction::assign`](crate::direction::assign)).
@@ -69,6 +71,20 @@ impl Event {
     /// Host bases from the first to the last.
     pub fn span(&self) -> u64 {
         self.end - self.start
+    }
+
+    /// Substitutions per site between the two copies, Jukes-Cantor corrected,
+    /// from the pieces' aligned bases (gaps left out); `None` when saturated
+    /// (3 in 4 aligned bases differ) or nothing is aligned. As a measure of
+    /// age it counts the changes on both copies since the transfer.
+    pub fn divergence(&self) -> Option<f64> {
+        let aligned = self.matches + self.mismatches;
+        if aligned == 0 {
+            return None;
+        }
+        let p = self.mismatches as f64 / aligned as f64;
+        let x = 1.0 - 4.0 * p / 3.0;
+        (x > 0.0).then(|| -0.75 * x.ln())
     }
 
     /// Percent identity over all pieces' columns.
@@ -136,6 +152,13 @@ fn split_alts(matches: &[Match], folded: &[Vec<Place>], moved: &[bool], all: &[u
 /// start, and numbered in that order; with alternative places and organelle
 /// bases taken from `folds`.
 pub fn events(comps: &Compartments, folds: &Folds, matches: &[Match], gap: u64) -> Vec<Event> {
+    events_with_breaks(comps, folds, matches, gap, &[])
+}
+
+/// [`events`], never joining alignments across a break, given as (host
+/// compartment, sequence, position): one ending at or before it and one
+/// starting at or after it are different events.
+pub fn events_with_breaks(comps: &Compartments, folds: &Folds, matches: &[Match], gap: u64, breaks: &[(usize, usize, u64)]) -> Vec<Event> {
     let mut order: Vec<usize> = (0..matches.len()).collect();
     order.sort_by(|&i, &j| {
         let (x, y) = (&matches[i], &matches[j]);
@@ -148,7 +171,9 @@ pub fn events(comps: &Compartments, folds: &Folds, matches: &[Match], gap: u64) 
         match groups.last_mut() {
             Some(g) if {
                 let f = matches[g[0]].b;
-                (f.comp, f.seq) == (b.comp, b.seq) && b.start <= end + gap
+                (f.comp, f.seq) == (b.comp, b.seq)
+                    && b.start <= end + gap
+                    && !breaks.iter().any(|&(c, s, p)| (c, s) == (b.comp, b.seq) && end <= p && b.start >= p)
             } =>
             {
                 g.push(i);
@@ -196,6 +221,7 @@ pub fn events(comps: &Compartments, folds: &Folds, matches: &[Match], gap: u64) 
                 extent,
                 matches: pieces.iter().map(|&i| matches[i].matches).sum(),
                 columns: pieces.iter().map(|&i| matches[i].columns).sum(),
+                mismatches: pieces.iter().map(|&i| matches[i].mismatches).sum(),
                 evalue: pieces.iter().map(|&i| matches[i].evalue).fold(f64::INFINITY, f64::min),
                 pieces,
                 alts,
@@ -373,5 +399,16 @@ mod tests {
         let ms = vec![m(0, (1000, 1800), (100, 900)), m(0, (1000, 1800), (4100, 4900))];
         let ev = events(&c, &ir(&c), &ms, 2000);
         assert_eq!((ev[0].pieces.len(), ev[0].alts.len()), (2, 0));
+    }
+
+    #[test]
+    fn divergence_is_jukes_cantor_over_aligned_bases() {
+        let e = |matches, mismatches, columns| Event { matches, mismatches, columns, ..Event::default() };
+        // 10% of aligned bases differ, gaps aside: -3/4 ln(1 - 4/3 x 0.1)
+        let d = e(900, 100, 1100).divergence().unwrap();
+        assert!((d - 0.107326).abs() < 1e-5, "{d}");
+        assert_eq!(e(1000, 0, 1000).divergence(), Some(0.0));
+        assert_eq!(e(250, 750, 1000).divergence(), None);
+        assert_eq!(e(0, 0, 0).divergence(), None);
     }
 }

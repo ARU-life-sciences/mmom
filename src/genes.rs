@@ -85,15 +85,23 @@ pub struct SetUsed {
 }
 
 /// Reads the gene sets (compartment name, file) that name an organelle of
-/// the genome, and scans each such organelle with all of them. Sets for
-/// compartments the genome lacks are skipped, and the nucleus's are left to
-/// [`call_nuclear`]. Returns the calls by compartment, sequence, start and
+/// the genome, and scans each such organelle with all of them and the
+/// nucleus's set, so that nuclear DNA in an organelle (an rRNA gene) is
+/// called as nuclear. Sets for compartments the genome lacks are skipped;
+/// the nucleus itself is left to [`call_nuclear`]. Returns the calls by compartment, sequence, start and
 /// strand, and the sets used.
 pub fn call(comps: &Compartments, sets: &[(String, PathBuf)], opts: &Options) -> Result<(Vec<Gene>, Vec<SetUsed>)> {
     let mut loaded: Vec<(usize, &Path, Vec<mmhm::Hmm>)> = Vec::new();
+    // the nuclear set competes on the organelles too (nuclear rRNA in a plant mitochondrion), but
+    // the nucleus itself is scanned only where events need it (`call_nuclear`)
+    let mut nuclear: Option<(usize, &Path, Vec<mmhm::Hmm>)> = None;
     for (name, path) in sets {
         let Some(c) = comps.find(&crate::compartment::canonical(name)) else { continue };
         if comps.list[c].is_nuclear() {
+            if nuclear.is_some() {
+                return Err(Error::Invalid("two gene sets for the nuclear".into()));
+            }
+            nuclear = Some((c, path, models(path)?));
             continue;
         }
         if loaded.iter().any(|(x, _, _)| *x == c) {
@@ -112,7 +120,7 @@ pub fn call(comps: &Compartments, sets: &[(String, PathBuf)], opts: &Options) ->
             })
             .collect();
         let mut calls = Vec::new();
-        for (set, path, hmms) in &loaded {
+        for (set, path, hmms) in loaded.iter().chain(&nuclear) {
             calls.extend(scan_regions(&pool, comps, c, hmms, *set, path, &regions, opts)?);
         }
         genes.extend(best(comps, calls));
@@ -259,6 +267,33 @@ fn scan_regions(
     Ok(calls)
 }
 
+/// The gene sets of a set directory (`--db`): each `NAME.hmm` in it is the
+/// set of compartment NAME (`mito.hmm`, `plastid.hmm`, `nuclear.hmm`), as
+/// (canonical compartment name, file), by name. Other files are ignored; a
+/// directory with no `.hmm` file is an error.
+pub fn db_sets(dir: &Path) -> Result<Vec<(String, PathBuf)>> {
+    let err = |e: std::io::Error| Error::Input { path: dir.to_path_buf(), source: e.into() };
+    let mut sets = Vec::new();
+    for entry in std::fs::read_dir(dir).map_err(err)? {
+        let path = entry.map_err(err)?.path();
+        if path.extension().is_some_and(|x| x == "hmm")
+            && let Some(stem) = path.file_stem().and_then(|x| x.to_str())
+        {
+            sets.push((crate::compartment::canonical(stem), path));
+        }
+    }
+    sets.sort();
+    if sets.is_empty() {
+        return Err(Error::Input { path: dir.to_path_buf(), source: anyhow::anyhow!("no gene sets (NAME.hmm files) in the directory") });
+    }
+    for w in sets.windows(2) {
+        if w[0].0 == w[1].0 {
+            return Err(Error::Invalid(format!("{} and {} are both sets for the {}", w[0].1.display(), w[1].1.display(), w[0].0)));
+        }
+    }
+    Ok(sets)
+}
+
 fn input(path: &Path, e: impl std::fmt::Display) -> Error {
     Error::Input { path: path.to_path_buf(), source: anyhow::anyhow!("{e}") }
 }
@@ -306,4 +341,26 @@ pub fn overlap(a: &Side, b: &Side, len: u64) -> u64 {
         }
     }
     n
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn db_sets_by_compartment() {
+        let dir = std::env::temp_dir().join(format!("mmom-db-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in ["mitochondrion.hmm", "plastid.hmm", "nuclear.hmm", "README.md", "plastid.hmm.h3f"] {
+            std::fs::write(dir.join(f), "").unwrap();
+        }
+        let got: Vec<String> = db_sets(&dir).unwrap().into_iter().map(|(n, _)| n).collect();
+        // a chloroplast set would clash with plastid.hmm
+        std::fs::write(dir.join("chloroplast.hmm"), "").unwrap();
+        let clash = db_sets(&dir).unwrap_err().to_string();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(got, ["mito", "nuclear", "plastid"]);
+        assert!(clash.contains("both sets for the plastid"), "{clash}");
+        assert!(db_sets(Path::new("/nonexistent/db")).is_err());
+    }
 }

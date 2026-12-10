@@ -1,0 +1,17 @@
+class	host	other	events	other_to_host	host_to_other	older	no_call
+NUPT	nuclear	plastid	1575	238	0	605	732
+nuclear-in-mito	nuclear	mito	885	0	14	1	870
+unresolved	nuclear	mito	705	54	15	99	537
+unresolved (probable NUPT)	nuclear	plastid	581	77	0	253	251
+NUMT	nuclear	mito	115	14	0	25	76
+NUPT	nuclear	mito	41	0	9	0	32
+NUMT+NUPT	nuclear	plastid	39	9	0	6	24
+NUMT+NUPT	nuclear	mito	27	1	0	0	26
+nuclear-in-mito	nuclear	plastid	27	7	0	8	12
+NUMT+MTPT	nuclear	mito	14	0	0	1	13
+unresolved	nuclear	plastid	13	4	0	1	8
+conflicting	nuclear	plastid	11	0	0	7	4
+MTPT	mito	plastid	10	0	0	2	8
+NUMT+MTPT	nuclear	plastid	4	1	0	2	1
+conflicting	nuclear	mito	3	0	0	0	3
+NUMT	nuclear	plastid	1	0	0	0	1

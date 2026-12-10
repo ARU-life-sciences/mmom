@@ -245,7 +245,7 @@ fn same_tables_at_any_thread_count() {
     let names: Vec<&str> = seen[0].iter().map(|(n, _)| n.as_str()).collect();
     assert_eq!(
         names,
-        ["classes.tsv", "compartments.tsv", "events.mito.bed", "events.nuclear.bed", "events.tsv", "hits.tsv", "repeats.tsv", "summary.tsv"]
+        ["ages.tsv", "classes.tsv", "compartments.tsv", "events.mito.bed", "events.nuclear.bed", "events.tsv", "hits.tsv", "repeats.tsv", "summary.tsv"]
     );
     assert_eq!(seen[0], seen[1], "tables differ between 1 and 4 threads");
 }
@@ -279,4 +279,58 @@ fn bad_inputs_are_named() {
     let out = Command::new(env!("CARGO_BIN_EXE_mmom")).args(["check", "/nonexistent/genome.fa"]).output().unwrap();
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("/nonexistent/genome.fa"));
+}
+
+/// Rows of a TSV table after any `#` lines, as maps from column to value.
+fn rows(text: &str) -> Vec<std::collections::HashMap<String, String>> {
+    let mut lines = text.lines().filter(|l| !l.starts_with('#'));
+    let head: Vec<&str> = lines.next().unwrap().split('\t').collect();
+    lines.map(|l| head.iter().map(|h| h.to_string()).zip(l.split('\t').map(String::from)).collect()).collect()
+}
+
+#[test]
+fn simulated_transfers_are_found() {
+    // plant transfers in the planted genome, scan it, and find each one as bench/simulate/score.py
+    // does: an event between the two compartments (hosted by one) covering at least half of the copy
+    let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join("planted").join("sim");
+    let _ = fs::remove_dir_all(&base);
+    let (b, scan) = (base.to_str().unwrap(), base.join("scan"));
+    #[rustfmt::skip]
+    mmom(&["simulate", genome().to_str().unwrap(), "-o", b, "--kinds", "numt,nupt,mtpt,mosaic-numt", "-n", "4",
+        "--length", "300-1500", "--identity", "92-100", "--spacing", "2500", "--seed", "3", "--no-provenance"]);
+    // the mito read for mosaics, as in an animal (this genome has a plastid)
+    #[rustfmt::skip]
+    mmom(&["scan", base.join("genome.fa").to_str().unwrap(), "--no-provenance", "--mosaic-in", "mito,plastid", "-o", scan.to_str().unwrap()]);
+    let truth = rows(&fs::read_to_string(base.join("truth.tsv")).unwrap());
+    let events = rows(&fs::read_to_string(scan.join("events.tsv")).unwrap());
+    let kinds: Vec<&str> = truth.iter().map(|t| t["kind"].as_str()).collect();
+    assert_eq!(kinds.len(), 16, "{kinds:?}");
+    for t in &truth {
+        let (s, e): (u64, u64) = (t["start"].parse().unwrap(), t["end"].parse().unwrap());
+        let best = events
+            .iter()
+            .filter_map(|ev| {
+                let mut spans = vec![(ev["host_comp"].clone(), ev["host_seq"].clone(), ev["host_start"].parse::<u64>().unwrap(), ev["host_end"].parse::<u64>().unwrap())];
+                for p in ev["pieces"].split(';') {
+                    let f: Vec<&str> = p.split(':').collect();
+                    let (a, z) = f[2].split_once('-').unwrap();
+                    spans.push((f[0].to_string(), f[1].to_string(), a.parse().unwrap(), z.parse().unwrap()));
+                }
+                let host_ok = ev["host_comp"] == t["donor"] || ev["host_comp"] == t["recipient"];
+                if !host_ok || !spans.iter().any(|x| x.0 == t["donor"]) || !spans.iter().any(|x| x.0 == t["recipient"]) {
+                    return None;
+                }
+                let cov: u64 = spans.iter().filter(|x| x.0 == t["recipient"] && x.1 == t["seq"]).map(|x| x.3.min(e).saturating_sub(x.2.max(s))).sum();
+                Some((cov, ev))
+            })
+            .max_by_key(|x| x.0);
+        let (cov, ev) = best.unwrap_or_else(|| panic!("{} not found: {t:?}", t["id"]));
+        assert!(cov * 2 >= e - s, "{} covered {cov} of {}: {t:?}", t["id"], e - s);
+        // the mosaic line gives a mosaic NUMT its direction without genes. Its class is NUMT, or
+        // NUMT+MTPT where a half was drawn from mito DNA holding an MTPT (this genome's own, or a
+        // planted one), so the last step is checked
+        if t["kind"] == "mosaic-numt" {
+            assert_eq!(ev["class"].split('+').next(), Some("NUMT"), "{t:?} {ev:?}");
+        }
+    }
 }

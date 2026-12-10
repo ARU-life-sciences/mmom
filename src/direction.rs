@@ -26,11 +26,21 @@
 //! - **Mosaic.** The host locus is built from pieces of one other
 //!   compartment that lie apart there (on different sequences, strands, out
 //!   of order, or more than [`Options::gap`] bases apart): the other
-//!   compartment is the donor.
+//!   compartment is the donor. Only for compartments that keep their order
+//!   ([`Options::mosaic_in`]: plastids and animal mitochondria; plant
+//!   mitochondria rearrange, so nuclear DNA they took up and later split
+//!   looks the same). Places the copies line counts as a nuclear
+//!   repeat family (shared by [`Options::copies_min`] nuclear events) are no
+//!   separate sources and are left out: a nuclear repeat whose parts lie at
+//!   several places in a plant mitochondrion is no mosaic.
 //! - **Copies.** On the nucleus, a stretch of an organelle shared by at least
 //!   [`Options::copies_min`] nuclear events and carrying none of the
 //!   organelle's genes: a nuclear repeat family, of which the organelle has
-//!   one copy, so the nucleus is the donor.
+//!   one copy, so the nucleus gave it to that organelle. Only for the
+//!   organelles in [`Options::copies_in`]: by default the mitochondrion of
+//!   an assembly with a plastid. Elsewhere such a stretch is more likely
+//!   organelle DNA copied within the nucleus after it arrived (plastids
+//!   almost never take up nuclear DNA, animal mitochondria don't).
 //! - **Junction.** A nuclear event whose mitochondrial piece spans the end of
 //!   a plastid stretch in the mitochondrion (an event of the mitochondrion
 //!   with the plastid) by at least [`Options::min_len`]/2 bases each side: it
@@ -55,6 +65,14 @@
 //! (the mitochondrion matching a NUPT because it holds the same plastid DNA).
 //! Events between organelles are decided first, so that these routes, and
 //! the junctions, can rest on their directions.
+//!
+//! ## Transfers both ways
+//!
+//! One alignment can hold two transfers that meet: milkweed's plastid holds
+//! mitochondrial DNA (an rpl2 fragment) beside its rpoC2, and its
+//! mitochondrion holds that rpoC2 region of plastid DNA beside the rpl2, so
+//! one alignment runs over both. [`split_two_way`] cuts such events where the
+//! genes of the two ways meet, before directions are given.
 //!
 //! ## Names
 //!
@@ -167,6 +185,12 @@ pub struct Direction {
     pub grade: Grade,
     /// Every vote cast.
     pub votes: Vec<Vote>,
+    /// For an unresolved event between two compartments, the way it most
+    /// likely went when one of them seldom takes up DNA, as (donor,
+    /// recipient): a plastid gives (plastids almost never take up DNA), and a
+    /// mitochondrion gives to the nucleus in an assembly without a plastid
+    /// (animal mitochondria take up none). A note, not a call.
+    pub probable: Option<(usize, usize)>,
 }
 
 impl Direction {
@@ -216,14 +240,126 @@ pub struct Carried {
     pub beside: bool,
 }
 
+/// Where an event holds transfers both ways: the host position between them.
+/// Its carried genes (tRNAs and genes beside the pieces left out, and only
+/// those it carries at least [`Options::min_len`] bases of) are put on the
+/// host, the other side's through their alignment; those of the host's set
+/// say the host gave, those of another compartment's set that it did. When
+/// the two kinds lie apart along the host (overlapping by under
+/// `min_len`), as in milkweed (Asclepias syriaca: mitochondrial rpl2 in the
+/// plastid beside plastid rpoC2 in the mitochondrion, one alignment), the
+/// event holds two transfers that meet there.
+fn two_way(comps: &Compartments, matches: &[Match], genes: &[Gene], e: &Event, opts: &Options) -> Option<u64> {
+    let mut host: Vec<(u64, u64)> = Vec::new();
+    let mut other: Vec<(u64, u64)> = Vec::new();
+    for c in carried(comps, matches, genes, e, opts) {
+        let g = &genes[c.gene];
+        if g.is_trna() || c.beside || c.bp < opts.min_len {
+            continue;
+        }
+        let to = if g.set == e.host {
+            &mut host
+        } else if e.others.contains(&g.set) {
+            &mut other
+        } else {
+            continue;
+        };
+        let at = if c.host_side {
+            Some((g.place.start.max(e.start), g.place.end.min(e.end)))
+        } else {
+            project(comps, matches, e, &g.place)
+        };
+        to.extend(at.filter(|(a, b)| a < b));
+    }
+    let span = |v: &[(u64, u64)]| (v.iter().map(|x| x.0).min().unwrap(), v.iter().map(|x| x.1).max().unwrap());
+    if host.is_empty() || other.is_empty() {
+        return None;
+    }
+    let ((h0, h1), (o0, o1)) = (span(&host), span(&other));
+    let p = if h1 <= o0 + opts.min_len {
+        (h1 + o0) / 2
+    } else if o1 <= h0 + opts.min_len {
+        (o1 + h0) / 2
+    } else {
+        return None;
+    };
+    (p >= e.start + opts.min_len && p + opts.min_len <= e.end).then_some(p)
+}
+
+/// The host stretch that a stretch of an other side maps to through the
+/// event's pieces (in proportion along each alignment), if any.
+fn project(comps: &Compartments, matches: &[Match], e: &Event, place: &Side) -> Option<(u64, u64)> {
+    let mut out: Option<(u64, u64)> = None;
+    for &i in &e.pieces {
+        let m = &matches[i];
+        if m.a.comp != place.comp || m.a.seq != place.seq {
+            continue;
+        }
+        let len = comps.seq_len(m.a.comp, m.a.seq);
+        // the place as is, and moved by a length (an alignment over the origin runs past it)
+        for shift in [0, len] {
+            let (s, t) = ((place.start + shift).max(m.a.start), (place.end + shift).min(m.a.end));
+            if s >= t {
+                continue;
+            }
+            let f = |x: u64| (x - m.a.start) as f64 / m.a.len().max(1) as f64 * m.b.len() as f64;
+            let (x, y) = if m.reverse {
+                (m.b.end - f(t).round() as u64, m.b.end - f(s).round() as u64)
+            } else {
+                (m.b.start + f(s).round() as u64, m.b.start + f(t).round() as u64)
+            };
+            out = Some(out.map_or((x, y), |(a, b)| (a.min(x), b.max(y))));
+        }
+    }
+    out
+}
+
+/// Splits the events that hold transfers both ways ([`two_way`]) where the
+/// two meet, cutting the alignments over that place in two (appending the
+/// second parts to `matches`) and forming the events again with breaks
+/// there. Returns how many events were split. Run it before [`assign`].
+pub fn split_two_way(comps: &Compartments, folds: &Folds, matches: &mut Vec<Match>, genes: &[Gene], events: &mut Vec<Event>, opts: &Options) -> usize {
+    let cuts: Vec<(usize, u64)> = events.iter().enumerate().filter_map(|(n, e)| two_way(comps, matches, genes, e, opts).map(|p| (n, p))).collect();
+    if cuts.is_empty() {
+        return 0;
+    }
+    let mut breaks = Vec::new();
+    for &(n, p) in &cuts {
+        let e = &events[n];
+        breaks.push((e.host, e.seq, p));
+        let all: Vec<usize> = e.pieces.iter().copied().chain(e.alts.iter().map(|&(j, _)| j)).collect();
+        for i in all {
+            if matches[i].b.start < p && p < matches[i].b.end {
+                let (first, second) = matches[i].split_at_host(p);
+                matches[i] = first;
+                matches.push(second);
+            }
+        }
+    }
+    *events = crate::event::events_with_breaks(comps, folds, matches, opts.gap, &breaks);
+    cuts.len()
+}
+
 /// Finds the genes each event carries and gives every event its direction.
 pub fn assign(comps: &Compartments, folds: &Folds, matches: &[Match], genes: &[Gene], events: &mut [Event], opts: &Options) {
     for e in events.iter_mut() {
         e.genes = carried(comps, matches, genes, e, opts);
     }
+    // a gene another event on the same host compartment carries is that event's, not one beside
+    // this one's pieces (the halves of a split event meet there)
+    let mut owner: std::collections::HashMap<(usize, usize), usize> = std::collections::HashMap::new();
+    for (n, e) in events.iter().enumerate() {
+        for c in e.genes.iter().filter(|c| !c.beside) {
+            owner.entry((c.gene, e.host)).or_insert(n);
+        }
+    }
+    for (n, e) in events.iter_mut().enumerate() {
+        let host = e.host;
+        e.genes.retain(|c| !c.beside || owner.get(&(c.gene, host)).is_none_or(|&o| o == n));
+    }
     let gene: Vec<(Option<Vote>, Option<String>)> = events.iter().map(|e| gene_vote(comps, genes, e, opts)).collect();
     let homology: Vec<bool> = gene.iter().map(|g| g.1.is_some()).collect();
-    let copies = copies(comps, folds, matches, events);
+    let (copies, shared) = copies(comps, folds, matches, events, opts);
     // events between organelles first: the nuclear events' junctions and routes rest on them
     for nuclear in [false, true] {
         let (junctions, held) = if nuclear {
@@ -239,7 +375,7 @@ pub fn assign(comps: &Compartments, folds: &Folds, matches: &[Match], genes: &[G
                 let mut votes = Vec::new();
                 votes.extend(gene[n].0.clone());
                 votes.extend(extent_vote(comps, folds, e, opts));
-                votes.extend(mosaic_vote(comps, matches, e, opts));
+                votes.extend(mosaic_vote(comps, matches, e, &shared, opts));
                 votes.extend(copies_vote(comps, genes, e, copies[n], opts));
                 if let Some((_, detail)) = &junctions[n] {
                     votes.push(Vote { line: Line::Junction, host_donor: false, detail: detail.clone() });
@@ -250,7 +386,7 @@ pub fn assign(comps: &Compartments, folds: &Folds, matches: &[Match], genes: &[G
                         votes: vec![Vote { line: Line::Genes, host_donor: false, detail: detail.clone() }],
                         ..Direction::default()
                     },
-                    None => decide(comps, matches, e, votes, junctions[n].as_ref().map(|j| j.0), &held, opts),
+                    None => decide(comps, matches, e, votes, junctions[n].as_ref().map(|j| j.0), copies[n].map(|c| c.1), &held, opts),
                 };
                 (n, d)
             })
@@ -408,11 +544,16 @@ fn extent_vote(comps: &Compartments, folds: &Folds, e: &Event, opts: &Options) -
 /// The pieces from one other compartment, host-disjoint (in host order,
 /// skipping any that overlaps the last kept by half the shorter), counted in
 /// runs that continue each other on the other side.
-fn mosaic_vote(comps: &Compartments, matches: &[Match], e: &Event, opts: &Options) -> Option<Vote> {
+/// `shared`: per alignment, the nuclear events sharing its organelle stretch
+/// (see [`copies`]). A place shared by the copies line's number of them is a
+/// member of a nuclear repeat family, not a separate source, and is left out.
+fn mosaic_vote(comps: &Compartments, matches: &[Match], e: &Event, shared: &[usize], opts: &Options) -> Option<Vote> {
     let mut best: Option<(usize, usize, usize)> = None; // (places, pieces, compartment)
-    for &c in &e.others {
+    let scope = mosaic_scope(comps, opts);
+    for &c in e.others.iter().filter(|c| scope.contains(c)) {
         let mut kept: Vec<&Match> = Vec::new();
-        let mut ps: Vec<&Match> = e.pieces.iter().map(|&i| &matches[i]).filter(|m| m.a.comp == c).collect();
+        let mut ps: Vec<&Match> =
+            e.pieces.iter().filter(|&&i| shared[i] < opts.copies_min).map(|&i| &matches[i]).filter(|m| m.a.comp == c).collect();
         ps.sort_by_key(|m| (m.b.start, m.b.end));
         for m in ps {
             if let Some(last) = kept.last() {
@@ -449,50 +590,87 @@ fn mosaic_vote(comps: &Compartments, matches: &[Match], e: &Event, opts: &Option
     })
 }
 
+/// The compartments the mosaic line reads as donors ([`Options::mosaic_in`]).
+pub fn mosaic_scope(comps: &Compartments, opts: &Options) -> Vec<usize> {
+    let plant = comps.find("plastid").is_some();
+    match &opts.mosaic_in {
+        Some(names) => names.iter().filter_map(|n| comps.find(&crate::compartment::canonical(n))).collect(),
+        None => (0..comps.list.len()).filter(|&c| !comps.list[c].is_nuclear() && !(plant && comps.list[c].name == "mito")).collect(),
+    }
+}
+
+/// The probable way of an unresolved event ([`Direction::probable`]).
+fn probable(comps: &Compartments, e: &Event) -> Option<(usize, usize)> {
+    let [o] = e.others[..] else { return None };
+    let (h, other) = (comps.list[e.host].name.as_str(), comps.list[o].name.as_str());
+    let plant = comps.find("plastid").is_some();
+    match (h, other) {
+        (_, "plastid") => Some((o, e.host)),
+        (NUCLEAR, "mito") if !plant => Some((o, e.host)),
+        _ => None,
+    }
+}
+
+/// The organelles the copies line looks in ([`Options::copies_in`]).
+pub fn copies_scope(comps: &Compartments, opts: &Options) -> Vec<usize> {
+    match &opts.copies_in {
+        Some(names) => names
+            .iter()
+            .filter_map(|n| comps.find(&crate::compartment::canonical(n)))
+            .filter(|&c| !comps.list[c].is_nuclear())
+            .collect(),
+        None if comps.find("plastid").is_some() => comps.find("mito").into_iter().collect(),
+        None => Vec::new(),
+    }
+}
+
 /// Per event on the nucleus: the most nuclear events (itself included) that
-/// share one of its pieces' organelle stretches, each covering at least half
-/// of it (on the folded organelle); 0 for other events.
-fn copies(comps: &Compartments, folds: &Folds, matches: &[Match], events: &[Event]) -> Vec<usize> {
-    let mut out = vec![0; events.len()];
-    for c in 0..comps.list.len() {
-        if comps.list[c].is_nuclear() {
-            continue;
-        }
-        // (place on the folded organelle, event)
-        let mut items: Vec<(Place, usize)> = Vec::new();
+/// share one of its pieces' stretches of an organelle in the copies line's
+/// scope, each covering at least half of it (on the folded organelle), and
+/// that organelle; `None` for other events. And per alignment, the most
+/// nuclear events sharing its stretch so (0 where not counted).
+fn copies(comps: &Compartments, folds: &Folds, matches: &[Match], events: &[Event], opts: &Options) -> (Vec<Option<(usize, usize)>>, Vec<usize>) {
+    let mut out: Vec<Option<(usize, usize)>> = vec![None; events.len()];
+    let mut shared = vec![0usize; matches.len()];
+    for c in copies_scope(comps, opts) {
+        // (place on the folded organelle, event, alignment)
+        let mut items: Vec<(Place, usize, usize)> = Vec::new();
         for (n, e) in events.iter().enumerate() {
             if comps.list[e.host].name != NUCLEAR {
                 continue;
             }
             for &i in &e.pieces {
                 if matches[i].a.comp == c {
-                    items.extend(folds.fold_side(comps, &matches[i].a).into_iter().map(|p| (p, n)));
+                    items.extend(folds.fold_side(comps, &matches[i].a).into_iter().map(|p| (p, n, i)));
                 }
             }
         }
-        items.sort_by_key(|(p, n)| (*p, *n));
-        let longest = items.iter().map(|(p, _)| p.len()).max().unwrap_or(0);
-        for (p, n) in &items {
-            let from = items.partition_point(|(q, _)| (q.seq, q.start) < (p.seq, p.start.saturating_sub(longest)));
-            let to = items.partition_point(|(q, _)| (q.seq, q.start) < (p.seq, p.end));
+        items.sort_by_key(|(p, n, i)| (*p, *n, *i));
+        let longest = items.iter().map(|(p, _, _)| p.len()).max().unwrap_or(0);
+        for (p, n, i) in &items {
+            let from = items.partition_point(|(q, _, _)| (q.seq, q.start) < (p.seq, p.start.saturating_sub(longest)));
+            let to = items.partition_point(|(q, _, _)| (q.seq, q.start) < (p.seq, p.end));
             let mut sharing: BTreeSet<usize> = BTreeSet::new();
-            for (q, m) in &items[from..to] {
+            for (q, m, _) in &items[from..to] {
                 if 2 * p.overlap(q) >= p.len() {
                     sharing.insert(*m);
                 }
             }
-            out[*n] = out[*n].max(sharing.len());
+            shared[*i] = shared[*i].max(sharing.len());
+            if out[*n].is_none_or(|(k, _)| sharing.len() > k) {
+                out[*n] = Some((sharing.len(), c));
+            }
         }
     }
-    out
+    (out, shared)
 }
 
-fn copies_vote(comps: &Compartments, genes: &[Gene], e: &Event, copies: usize, opts: &Options) -> Option<Vote> {
-    if copies < opts.copies_min || e.genes.iter().any(|c| !c.host_side && !genes[c.gene].is_trna() && genes[c.gene].set != e.host) {
+fn copies_vote(comps: &Compartments, genes: &[Gene], e: &Event, copies: Option<(usize, usize)>, opts: &Options) -> Option<Vote> {
+    let (n, c) = copies?;
+    if n < opts.copies_min || e.genes.iter().any(|c| !c.host_side && !genes[c.gene].is_trna() && genes[c.gene].set != e.host) {
         return None;
     }
-    let others: Vec<&str> = e.others.iter().map(|&c| comps.list[c].name.as_str()).collect();
-    Some(Vote { line: Line::Copies, host_donor: true, detail: format!("copies {copies} nuclear loci share a stretch of {}", others.join(",")) })
+    Some(Vote { line: Line::Copies, host_donor: true, detail: format!("copies {n} nuclear loci share a stretch of {}", comps.list[c].name) })
 }
 
 /// Per event: the plastid-mitochondrion junction a nuclear event carries, as
@@ -538,8 +716,20 @@ fn junctions(comps: &Compartments, matches: &[Match], events: &[Event], homology
     out
 }
 
+/// `via`: the junction line's compartment; `copied`: the organelle the
+/// copies line found the nuclear stretch in, the only recipient when that
+/// line alone says the host gave.
 #[allow(clippy::too_many_arguments)]
-fn decide(comps: &Compartments, matches: &[Match], e: &Event, votes: Vec<Vote>, via: Option<usize>, held: &[Held], opts: &Options) -> Direction {
+fn decide(
+    comps: &Compartments,
+    matches: &[Match],
+    e: &Event,
+    votes: Vec<Vote>,
+    via: Option<usize>,
+    copied: Option<usize>,
+    held: &[Held],
+    opts: &Options,
+) -> Direction {
     let lines = |host: bool| votes.iter().filter(|v| v.host_donor == host).map(|v| v.line).collect::<BTreeSet<_>>().len();
     let (to_other, to_host) = (lines(false), lines(true));
     let grade = match (to_other, to_host) {
@@ -552,6 +742,9 @@ fn decide(comps: &Compartments, matches: &[Match], e: &Event, votes: Vec<Vote>, 
         },
     };
     let mut d = Direction { grade, votes, ..Direction::default() };
+    if grade == Grade::Unresolved {
+        d.probable = probable(comps, e);
+    }
     if matches!(grade, Grade::Unresolved | Grade::Conflicting) {
         return d;
     }
@@ -580,9 +773,14 @@ fn decide(comps: &Compartments, matches: &[Match], e: &Event, votes: Vec<Vote>, 
         d.donors.sort_unstable();
         d.paths.sort();
     } else {
+        let only_copies = d.votes.iter().filter(|v| v.host_donor).all(|v| v.line == Line::Copies);
+        let to: Vec<usize> = match copied {
+            Some(c) if only_copies => vec![c],
+            _ => e.others.clone(),
+        };
         d.donors = vec![e.host];
-        d.recipient = e.others.first().copied();
-        d.paths = e.others.iter().map(|&c| vec![e.host, c]).collect();
+        d.recipient = to.first().copied();
+        d.paths = to.iter().map(|&c| vec![e.host, c]).collect();
     }
     d
 }
@@ -605,6 +803,13 @@ fn donors(comps: &Compartments, matches: &[Match], e: &Event, held: &[Held], opt
     let identity = |c: usize| -> f64 {
         let (n, d) = pieces(c).fold((0u64, 0u64), |(n, d), m| (n + m.matches, d + m.columns));
         100.0 * n as f64 / d.max(1) as f64
+    };
+    // the best identity of `o`'s pieces lying over the host intervals `at`
+    let best = |o: usize, at: &[(u64, u64)]| -> f64 {
+        pieces(o)
+            .filter(|m| at.iter().any(|&(s, e)| m.b.start < e && s < m.b.end))
+            .map(|m| m.identity())
+            .fold(0.0, f64::max)
     };
     // host bases under both `c` and the set of intervals `rest`
     let common = |c: &[(u64, u64)], rest: &[(u64, u64)]| -> u64 {
@@ -632,7 +837,8 @@ fn donors(comps: &Compartments, matches: &[Match], e: &Event, held: &[Held], opt
         status.push((
             c,
             match cover {
-                Some(o) if identity(c) <= identity(o) + 0.5 => {
+                // against `o`'s best piece where it covers `c`, not the whole event
+                Some(o) if identity(c) <= best(o, &hc) + 0.5 => {
                     if holds(c, o) {
                         Status::Through(o)
                     } else {
@@ -728,10 +934,19 @@ mod tests {
     }
 
     fn run(c: &Compartments, ms: &[Match], genes: &[Gene]) -> Vec<Event> {
+        run_with(c, ms, genes, &Options::default())
+    }
+
+    fn run_with(c: &Compartments, ms: &[Match], genes: &[Gene], opts: &Options) -> Vec<Event> {
         let f = Folds::none(c);
         let mut ev = events(c, &f, ms, 2000);
-        assign(c, &f, ms, genes, &mut ev, &Options::default());
+        assign(c, &f, ms, genes, &mut ev, opts);
         ev
+    }
+
+    /// Ten nuclear loci, 10 kb apart, sharing `comp`'s stretch 2,000..2,500 at 75%.
+    fn ten_copies(comp: usize) -> Vec<Match> {
+        (0..10).map(|k| m(comp, (2000, 2500), NUC, (k * 10_000, k * 10_000 + 500), 75)).collect()
     }
 
     fn lines(e: &Event) -> Vec<(Line, bool)> {
@@ -917,5 +1132,148 @@ mod tests {
         // pieces that continue each other on the plastome are no mosaic (and 950 bases, 0.12 of it, no extent)
         let ms = [m(PT, (1000, 1500), NUC, (30_000, 30_500), 99), m(PT, (1550, 2000), NUC, (30_600, 31_050), 99)];
         assert!(run(&c, &ms, &[])[0].direction.votes.is_empty());
+    }
+
+    #[test]
+    fn copies_line_is_for_a_plant_mitochondrion_by_default() {
+        let c = comps();
+        let ev = run(&c, &ten_copies(MT), &[]);
+        assert!(ev.iter().all(|e| e.direction.class(&c) == "nuclear-in-mito"), "{:?}", ev[0].direction);
+        assert!(ev[0].direction.votes[0].detail.starts_with("copies 10 nuclear loci share a stretch of mito"));
+        // nine are not enough
+        assert_eq!(run(&c, &ten_copies(MT)[..9], &[])[0].direction.grade, Grade::Unresolved);
+        // a plastid stretch shared by ten loci is more likely a NUPT copied within the nucleus
+        assert!(run(&c, &ten_copies(PT), &[]).iter().all(|e| e.direction.grade == Grade::Unresolved));
+        // unless asked for
+        let opts = Options { copies_in: Some(vec!["plastid".into()]), ..Options::default() };
+        assert_eq!(run_with(&c, &ten_copies(PT), &[], &opts)[0].direction.class(&c), "nuclear-in-plastid");
+        // an animal's mitochondrion: no copies line
+        let nuc = Genome::from_seqs([("chr1", "A".repeat(100_000))]);
+        let mt = Genome::from_seqs([("mt", "A".repeat(10_000))]);
+        let animal = Compartments::new(vec![
+            Compartment::new("nuclear", nuc, vec![false], vec![Source::Default]),
+            Compartment::new("mito", mt, vec![true], vec![Source::Header]),
+        ])
+        .unwrap();
+        assert!(run(&animal, &ten_copies(MT), &[]).iter().all(|e| e.direction.grade == Grade::Unresolved));
+    }
+
+    #[test]
+    fn copies_line_names_only_the_organelle_it_saw() {
+        let c = comps();
+        // each locus also matches a plastid stretch of its own, next to the shared mito one
+        let mut ms = ten_copies(MT);
+        for k in 0..10u64 {
+            ms.push(m(PT, (k * 600, k * 600 + 200), NUC, (k * 10_000 + 600, k * 10_000 + 800), 90));
+        }
+        let ev = run(&c, &ms, &[]);
+        let d = &ev[0].direction;
+        assert_eq!((d.donors.clone(), d.recipient, d.paths.clone()), (vec![NUC], Some(MT), vec![vec![NUC, MT]]));
+        assert_eq!(d.class(&c), "nuclear-in-mito");
+    }
+
+    #[test]
+    fn a_covering_compartment_is_compared_where_it_covers() {
+        // found by tests/planted.rs simulated_transfers_are_found: a mosaic NUMT, one half
+        // holding an MTPT with no direction. Mito 100..1,100 at 99% with plastid 3,000..3,500 at
+        // 98% inside it; mito 5,000..5,800 at 76% beside them (over the whole event the mito is
+        // 88.8% identical); and mito 6,000..6,500 at 91% over the plastid piece too (a second
+        // MTPT of that plastid stretch; over the plastid piece the mito averages 95%)
+        let c = comps();
+        let ms = [
+            m(MT, (100, 1100), NUC, (20_000, 21_000), 99),
+            m(PT, (3000, 3500), NUC, (20_200, 20_700), 98),
+            m(MT, (5000, 5800), NUC, (21_500, 22_300), 76),
+            m(MT, (6000, 6500), NUC, (20_200, 20_700), 91),
+        ];
+        let genes = [g(MT, (100, 400), MT, "cox1", 1200.0)];
+        let ev = run(&c, &ms, &genes);
+        let d = &ev.iter().find(|e| e.host == NUC).unwrap().direction;
+        assert_eq!((d.donors.clone(), d.class(&c)), (vec![MT], "NUMT".to_string()), "{d:?}");
+    }
+
+    #[test]
+    fn places_of_a_nuclear_repeat_family_make_no_mosaic() {
+        // found in Cucurbita pepo (1,351 events) and Asclepias syriaca (68): mosaic against copies.
+        // Each nuclear locus holds mito 2,000..2,500 then mito 5,000..5,500
+        let c = comps();
+        let loci = |n: u64| -> Vec<Match> {
+            (0..n)
+                .flat_map(|k| [m(MT, (2000, 2500), NUC, (k * 10_000, k * 10_000 + 500), 75), m(MT, (5000, 5500), NUC, (k * 10_000 + 500, k * 10_000 + 1000), 75)])
+                .collect()
+        };
+        // the mito's places read as a mosaic (by default they aren't in an assembly with a plastid)
+        let opts = Options { mosaic_in: Some(vec!["mito".into()]), ..Options::default() };
+        // nine: a mosaic of two mito places, so a NUMT
+        let ev = run_with(&c, &loci(9), &[], &opts);
+        assert!(ev.iter().all(|e| e.direction.class(&c) == "NUMT"), "{:?}", ev[0].direction);
+        // ten: both places belong to a nuclear repeat family, so the copies line alone speaks
+        let ev = run_with(&c, &loci(10), &[], &opts);
+        assert!(ev.iter().all(|e| e.direction.class(&c) == "nuclear-in-mito"), "{:?}", ev[0].direction);
+        assert!(ev.iter().all(|e| e.direction.votes.len() == 1));
+    }
+
+    #[test]
+    fn a_plant_mitochondrion_makes_no_mosaic_and_unresolved_events_say_what_is_probable() {
+        let c = comps();
+        // one nuclear locus from two plastid places: a mosaic, so a NUPT
+        let pt = [m(PT, (1000, 1500), NUC, (20_000, 20_500), 90), m(PT, (6000, 6500), NUC, (20_500, 21_000), 90)];
+        assert_eq!(run(&c, &pt, &[])[0].direction.class(&c), "NUPT");
+        // the same from two places of a plant mitochondrion: unresolved, and nothing probable
+        let mt = [m(MT, (1000, 1500), NUC, (20_000, 20_500), 90), m(MT, (6000, 6500), NUC, (20_500, 21_000), 90)];
+        let d = &run(&c, &mt, &[])[0].direction;
+        assert_eq!((d.grade, d.probable), (Grade::Unresolved, None));
+        // one plastid piece, no genes: unresolved, probably a NUPT; plastid in the mito: an MTPT
+        let d = &run(&c, &pt[..1], &[])[0].direction;
+        assert_eq!((d.grade, d.probable), (Grade::Unresolved, Some((PT, NUC))));
+        let d = &run(&c, &[m(PT, (1000, 1500), MT, (3000, 3500), 90)], &[])[0].direction;
+        assert_eq!((d.grade, d.probable), (Grade::Unresolved, Some((PT, MT))));
+        // an animal: the mito's two places are a mosaic, and one gene-free piece is probably a NUMT
+        let nuc = Genome::from_seqs([("chr1", "A".repeat(100_000))]);
+        let animal = Compartments::new(vec![
+            Compartment::new("nuclear", nuc, vec![false], vec![Source::Default]),
+            Compartment::new("mito", Genome::from_seqs([("mt", "A".repeat(10_000))]), vec![true], vec![Source::Header]),
+        ])
+        .unwrap();
+        assert_eq!(run(&animal, &mt, &[])[0].direction.class(&animal), "NUMT");
+        let d = &run(&animal, &mt[..1], &[])[0].direction;
+        assert_eq!((d.grade, d.probable), (Grade::Unresolved, Some((MT, NUC))));
+    }
+
+    #[test]
+    fn an_alignment_holding_transfers_both_ways_is_split_where_they_meet() {
+        // as in milkweed: plastid 3,000..5,000 in the mito at 6,000..8,000, one alignment; its
+        // first 300 bp are mito rpl2 (in the mito, and copied into the plastid), the rest plastid
+        // rpoC2 (in the plastid, and copied into the mito)
+        let c = comps();
+        let mut ms = vec![m(PT, (3000, 5000), MT, (6000, 8000), 92)];
+        let genes = [
+            g(MT, (6000, 6300), MT, "rpl2", 400.0),
+            g(PT, (3000, 3300), MT, "rpl2", 380.0),
+            g(MT, (6500, 7900), PT, "rpoC2", 2000.0),
+            g(PT, (3500, 4900), PT, "rpoC2", 2500.0),
+        ];
+        let f = Folds::none(&c);
+        let opts = Options::default();
+        let mut ev = events(&c, &f, &ms, 2000);
+        assert_eq!(split_two_way(&c, &f, &mut ms, &genes, &mut ev, &opts), 1);
+        assign(&c, &f, &ms, &genes, &mut ev, &opts);
+        let got: Vec<(u64, u64, String)> = ev.iter().map(|e| (e.start, e.end, e.direction.class(&c))).collect();
+        assert_eq!(got, [(6000, 6400, "mito-in-plastid".to_string()), (6400, 8000, "MTPT".to_string())]);
+        // the alignment's halves: the plastid side cut in proportion, counts shared
+        assert_eq!((ms[0].a.start, ms[0].a.end, ms[1].a.start, ms[1].a.end), (3000, 3400, 3400, 5000));
+        assert_eq!(ms[0].columns + ms[1].columns, 2000);
+        // one way only: no split
+        let mut ms = vec![m(PT, (3000, 5000), MT, (6000, 8000), 92)];
+        let mut ev = events(&c, &f, &ms, 2000);
+        assert_eq!(split_two_way(&c, &f, &mut ms, &genes[2..], &mut ev, &opts), 0);
+        assert_eq!((ev.len(), ms.len()), (1, 1));
+        // reverse strand: the plastid side's halves swap ends
+        let mut ms = vec![m(PT, (3000, 5000), MT, (6000, 8000), 92)];
+        ms[0].reverse = true;
+        let genes = [g(MT, (6000, 6300), MT, "rpl2", 400.0), g(PT, (4700, 5000), MT, "rpl2", 380.0), g(MT, (6500, 7900), PT, "rpoC2", 2000.0)];
+        let mut ev = events(&c, &f, &ms, 2000);
+        assert_eq!(split_two_way(&c, &f, &mut ms, &genes, &mut ev, &opts), 1);
+        assert_eq!((ms[0].a.start, ms[0].a.end, ms[1].a.start, ms[1].a.end), (4600, 5000, 3000, 4600));
     }
 }

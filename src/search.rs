@@ -68,6 +68,42 @@ pub struct Match {
 }
 
 impl Match {
+    /// The alignment cut in two at host position `p` (inside its host side):
+    /// the part before `p` and the part from it. The other side is cut in
+    /// proportion, as are the counts and the bit score; the e-value is kept.
+    /// An approximation where the alignment has gaps near `p`.
+    pub fn split_at_host(&self, p: u64) -> (Match, Match) {
+        let f = (p - self.b.start) as f64 / self.b.len().max(1) as f64;
+        let da = (f * self.a.len() as f64).round() as u64;
+        let (a1, a2) = if self.reverse {
+            (Side { start: self.a.end - da, ..self.a }, Side { end: self.a.end - da, ..self.a })
+        } else {
+            (Side { end: self.a.start + da, ..self.a }, Side { start: self.a.start + da, ..self.a })
+        };
+        let part = |x: u64| (x as f64 * f).round() as u64;
+        let first = Match {
+            a: a1,
+            b: Side { end: p, ..self.b },
+            matches: part(self.matches),
+            mismatches: part(self.mismatches),
+            gap_opens: part(self.gap_opens),
+            columns: part(self.columns),
+            bits: self.bits * f,
+            ..*self
+        };
+        let second = Match {
+            a: a2,
+            b: Side { start: p, ..self.b },
+            matches: self.matches - first.matches,
+            mismatches: self.mismatches - first.mismatches,
+            gap_opens: self.gap_opens - first.gap_opens,
+            columns: self.columns - first.columns,
+            bits: self.bits - first.bits,
+            ..*self
+        };
+        (first, second)
+    }
+
     /// Percent identity: matches over columns, as BLAST's `pident`.
     pub fn identity(&self) -> f64 {
         if self.columns == 0 { 0.0 } else { 100.0 * self.matches as f64 / self.columns as f64 }

@@ -25,6 +25,9 @@ enum Cmd {
     Scan(ScanArgs),
     /// Show the compartments mmom finds in an assembly, without searching
     Check(CheckArgs),
+    /// Plant transfers in an assembly at known places, for measuring mmom: writes the edited
+    /// assembly (genome.fa) and the truth (truth.tsv)
+    Simulate(SimulateArgs),
 }
 
 #[derive(Args)]
@@ -43,13 +46,6 @@ struct InputArgs {
     /// Organelle sequences that are linear (the rest are taken as circular)
     #[arg(long, value_name = "SEQ[,SEQ]", value_delimiter = ',')]
     linear: Vec<String>,
-    /// Gene-family models for a compartment, as NAME=FILE (DNA profile HMMs in HMMER's format, as
-    /// OatkDB builds them: mito=viridiplantae_mito.fam). Each organelle is scanned with its own
-    /// set; a nuclear set (rRNA models such as barrnap's euk.hmm) only where events carry
-    /// organelle genes, to tell ancient homology from transfer. Sets for compartments the
-    /// assembly lacks are skipped. Repeatable
-    #[arg(long = "genes", value_name = "NAME=FILE")]
-    genes: Vec<String>,
     /// Threads [default: $LSB_DJOB_NUMPROC, else all cores]
     #[arg(short, long, default_value_t = 0, hide_default_value = true)]
     threads: usize,
@@ -59,9 +55,26 @@ struct InputArgs {
 }
 
 #[derive(Args)]
+struct GeneArgs {
+    /// Gene-family models for a compartment, as NAME=FILE (DNA profile HMMs in HMMER's format, as
+    /// OatkDB builds them: mito=viridiplantae_mito.fam). Each organelle is scanned with its own
+    /// set; a nuclear set (rRNA models, as db/nuclear_rrna.sh builds) only where events carry
+    /// organelle genes, to tell ancient homology from transfer. Sets for compartments the
+    /// assembly lacks are skipped. Repeatable
+    #[arg(long = "genes", value_name = "NAME=FILE")]
+    genes: Vec<String>,
+    /// A gene-set directory: one HMM file per compartment, named for it (mito.hmm, plastid.hmm,
+    /// nuclear.hmm), as mmom's db/ scripts build them. --genes replaces one compartment's set
+    #[arg(long, value_name = "DIR")]
+    db: Option<PathBuf>,
+}
+
+#[derive(Args)]
 struct ScanArgs {
     #[command(flatten)]
     input: InputArgs,
+    #[command(flatten)]
+    sets: GeneArgs,
     /// Output directory
     #[arg(short, long, value_name = "DIR")]
     out: PathBuf,
@@ -92,6 +105,19 @@ struct ScanArgs {
     /// none of the organelle's genes) says the nucleus is the donor
     #[arg(long, default_value_t = 10)]
     copies_min: usize,
+    /// Direction: the organelles the copies line may find nuclear DNA in, comma-separated, or
+    /// `none`; `auto` is the mitochondrion when the assembly has a plastid (plants), else none
+    #[arg(long, default_value = "auto")]
+    copies_in: String,
+    /// Direction: the compartments the mosaic line may read as donors, comma-separated, or `none`;
+    /// `auto` is every organelle but the mitochondrion of an assembly with a plastid (plant
+    /// mitochondria rearrange)
+    #[arg(long, default_value = "auto")]
+    mosaic_in: String,
+    /// Substitutions per site per year separating the two copies of a transfer, to give ages in
+    /// years (events.tsv `age`, ages.tsv)
+    #[arg(long)]
+    rate: Option<f64>,
     /// Direction: below this percent identity, a stretch that is a gene in both compartments is
     /// ancient homology, not a transfer
     #[arg(long, default_value_t = 90.0)]
@@ -102,6 +128,38 @@ struct ScanArgs {
 struct CheckArgs {
     #[command(flatten)]
     input: InputArgs,
+}
+
+#[derive(Args)]
+struct SimulateArgs {
+    #[command(flatten)]
+    input: InputArgs,
+    /// Output directory
+    #[arg(short, long, value_name = "DIR")]
+    out: PathBuf,
+    /// Kinds to plant, comma-separated: nuclear-in-mito, mtpt, mito-in-plastid, numt+mtpt (a
+    /// mitochondrial stretch holding a planted MTPT), numt, nupt, mosaic-numt (two separate
+    /// mitochondrial stretches joined); kinds needing a compartment the assembly lacks are skipped
+    #[arg(long, value_delimiter = ',', default_value = "nuclear-in-mito,mtpt,mito-in-plastid,numt+mtpt,numt,nupt,mosaic-numt")]
+    kinds: Vec<String>,
+    /// Transfers of each kind
+    #[arg(short = 'n', long, default_value_t = 20)]
+    number: usize,
+    /// Copy lengths, MIN-MAX, drawn evenly on a log scale (k for thousands)
+    #[arg(long, default_value = "100-20k")]
+    length: String,
+    /// Percent identity of copy to source, MIN-MAX, drawn evenly
+    #[arg(long, default_value = "75-100")]
+    identity: String,
+    /// The share of differences that are indels (1-3 bases); the rest are substitutions
+    #[arg(long, default_value_t = 0.1)]
+    indels: f64,
+    /// No insertion within this many bases of a planted stretch
+    #[arg(long, default_value_t = 3000)]
+    spacing: u64,
+    /// Random seed
+    #[arg(long, default_value_t = 1)]
+    seed: u64,
 }
 
 fn inputs(a: &InputArgs) -> mmom::Result<Inputs> {
@@ -115,11 +173,22 @@ fn inputs(a: &InputArgs) -> mmom::Result<Inputs> {
         i.assign.push((n, seqs.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()));
     }
     i.linear = a.linear.clone();
+    Ok(i)
+}
+
+fn add_sets(i: &mut Inputs, a: &GeneArgs) -> mmom::Result<()> {
     for s in &a.genes {
         let (n, f) = name_value(s)?;
         i.genes.push((n, f.into()));
     }
-    Ok(i)
+    if let Some(dir) = &a.db {
+        for (n, f) in mmom::genes::db_sets(dir)? {
+            if !i.genes.iter().any(|(m, _)| mmom::compartment::canonical(m) == n) {
+                i.genes.push((n, f));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn provenance(a: &InputArgs, i: &Inputs) -> mmio::Provenance {
@@ -157,7 +226,8 @@ fn describe_folds(c: &Compartments, f: &Folds) -> String {
 }
 
 fn scan(a: &ScanArgs) -> mmom::Result<()> {
-    let i = inputs(&a.input)?;
+    let mut i = inputs(&a.input)?;
+    add_sets(&mut i, &a.sets)?;
     let prov = provenance(&a.input, &i);
     let mut opts = Options::default();
     opts.evalue = a.evalue;
@@ -168,6 +238,14 @@ fn scan(a: &ScanArgs) -> mmom::Result<()> {
     opts.gene_evalue = a.gene_evalue;
     opts.extent_min = a.extent_min;
     opts.copies_min = a.copies_min;
+    let scope = |s: &str| match s {
+        "auto" => None,
+        "none" => Some(Vec::new()),
+        list => Some(list.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()),
+    };
+    opts.copies_in = scope(&a.copies_in);
+    opts.mosaic_in = scope(&a.mosaic_in);
+    opts.rate = a.rate;
     opts.homology_identity = a.homology_identity;
     opts.threads = a.input.threads;
 
@@ -197,7 +275,7 @@ fn scan(a: &ScanArgs) -> mmom::Result<()> {
         eprintln!("mmom: {} ({:.1} s)", parts.join("; "), t.elapsed().as_secs_f64());
     }
     let t = Instant::now();
-    let matches = mmom::search::find(&comps, &opts)?;
+    let mut matches = mmom::search::find(&comps, &opts)?;
     eprintln!("mmom: {} alignments kept ({:.1} s)", matches.len(), t.elapsed().as_secs_f64());
     let mut events = mmom::event::events(&comps, &folds, &matches, opts.gap);
     let alts: usize = events.iter().map(|e| e.alts.len()).sum();
@@ -215,6 +293,10 @@ fn scan(a: &ScanArgs) -> mmom::Result<()> {
     }
     let mut genes = genes;
     genes.splice(0..0, nuclear);
+    let split = mmom::direction::split_two_way(&comps, &folds, &mut matches, &genes, &mut events, &opts);
+    if split > 0 {
+        eprintln!("mmom: {split} event(s) hold transfers both ways, split where they meet; {} events", events.len());
+    }
     mmom::direction::assign(&comps, &folds, &matches, &genes, &mut events, &opts);
     let mut grades = std::collections::BTreeMap::new();
     for e in &events {
@@ -230,7 +312,8 @@ fn scan(a: &ScanArgs) -> mmom::Result<()> {
     classes.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     let classes: Vec<String> = classes.iter().map(|(k, n)| format!("{n} {k}")).collect();
     eprintln!("mmom: classes: {}", classes.join(", "));
-    let run = Run::new(comps, folds, matches, genes, events);
+    let mut run = Run::new(comps, folds, matches, genes, events);
+    run.rate = opts.rate;
     let written = mmom::output::write_all(&run, &a.out, &prov)?;
     eprintln!("mmom: wrote {} files to {}", written.len(), a.out.display());
     Ok(())
@@ -249,11 +332,77 @@ fn check(a: &CheckArgs) -> mmom::Result<()> {
     Ok(())
 }
 
+/// `MIN-MAX`, each a number with an optional k (thousands).
+fn range(s: &str, what: &str) -> mmom::Result<(f64, f64)> {
+    let num = |x: &str| -> Option<f64> {
+        let x = x.trim();
+        match x.strip_suffix(['k', 'K']) {
+            Some(n) => n.parse::<f64>().ok().map(|n| n * 1000.0),
+            None => x.parse().ok(),
+        }
+    };
+    let bad = || mmom::Error::Invalid(format!("{what} {s:?}: give MIN-MAX, such as 100-20k"));
+    let (a, b) = s.split_once('-').ok_or_else(bad)?;
+    Ok((num(a).ok_or_else(bad)?, num(b).ok_or_else(bad)?))
+}
+
+fn simulate(a: &SimulateArgs) -> mmom::Result<()> {
+    use mmom::simulate::{Kind, Plan};
+    let i = inputs(&a.input)?;
+    let prov = provenance(&a.input, &i);
+    let mut plan = Plan::default();
+    plan.kinds = a
+        .kinds
+        .iter()
+        .map(|k| Kind::parse(k).ok_or_else(|| mmom::Error::Invalid(format!("no kind of transfer {k:?}"))))
+        .collect::<mmom::Result<_>>()?;
+    plan.per_kind = a.number;
+    let (lo, hi) = range(&a.length, "--length")?;
+    plan.length = (lo.round() as u64, hi.round() as u64);
+    plan.identity = range(&a.identity, "--identity")?;
+    plan.indels = a.indels;
+    plan.spacing = a.spacing;
+    plan.seed = a.seed;
+    let t = Instant::now();
+    let comps = Compartments::read(&i, a.input.threads)?;
+    eprintln!("mmom: {} ({:.1} s)", describe(&comps), t.elapsed().as_secs_f64());
+    let sim = mmom::simulate::simulate(&comps, &plan)?;
+    for k in &sim.missing {
+        let lacks: Vec<&str> = k.needs().into_iter().filter(|c| comps.find(c).is_none()).collect();
+        eprintln!("mmom: no {} planted: the assembly has no {}", k.name(), lacks.join(" or "));
+    }
+    for (k, n) in &sim.short {
+        eprintln!("mmom: {} {} planted of {} asked for (no room left, or too few MTPTs to hold)", n, k.name(), plan.per_kind);
+    }
+    std::fs::create_dir_all(&a.out).map_err(|e| mmom::Error::Output { path: a.out.clone(), source: e })?;
+    let write = |name: &str, f: &dyn Fn(&mut std::io::BufWriter<std::fs::File>) -> std::io::Result<()>| {
+        let path = a.out.join(name);
+        let err = |e| mmom::Error::Output { path: path.clone(), source: e };
+        let mut w = std::io::BufWriter::new(std::fs::File::create(&path).map_err(err)?);
+        f(&mut w).and_then(|_| std::io::Write::flush(&mut w)).map_err(err)
+    };
+    write("genome.fa", &|w| mmom::simulate::write_fasta(w, &comps, &sim))?;
+    write("truth.tsv", &|w| {
+        if prov.wanted(None) {
+            prov.write_table(w)?;
+        }
+        mmom::simulate::write_truth(w, &comps, &sim)
+    })?;
+    let mut counts = std::collections::BTreeMap::new();
+    for p in &sim.planted {
+        *counts.entry(p.kind).or_insert(0usize) += 1;
+    }
+    let counts: Vec<String> = counts.iter().map(|(k, n)| format!("{n} {}", k.name())).collect();
+    eprintln!("mmom: planted {}; wrote genome.fa and truth.tsv to {}", counts.join(", "), a.out.display());
+    Ok(())
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let r = match &cli.cmd {
         Cmd::Scan(a) => scan(a),
         Cmd::Check(a) => check(a),
+        Cmd::Simulate(a) => simulate(a),
     };
     match r {
         Ok(()) => ExitCode::SUCCESS,

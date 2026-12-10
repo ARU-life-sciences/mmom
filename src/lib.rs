@@ -60,6 +60,7 @@ pub mod fold;
 pub mod genes;
 pub mod output;
 pub mod search;
+pub mod simulate;
 
 pub use compartment::{Compartment, Compartments, Inputs, NUCLEAR};
 pub use error::{Error, Result};
@@ -95,6 +96,21 @@ pub struct Options {
     /// The copies line of [`direction`] votes for the nucleus when at least
     /// this many nuclear events share an organelle stretch.
     pub copies_min: usize,
+    /// The organelles the copies line of [`direction`] may find nuclear DNA
+    /// in. `None` (the default): the mitochondrion when the assembly has a
+    /// plastid (plant mitochondria take up nuclear DNA, plastids almost
+    /// never), else none (animal mitochondria don't).
+    pub copies_in: Option<Vec<String>>,
+    /// The compartments the mosaic line of [`direction`] may read as donors.
+    /// `None` (the default): every organelle but the mitochondrion of an
+    /// assembly with a plastid. Plant mitochondria rearrange, so nuclear DNA
+    /// they took up and later split looks like a mosaic of theirs; plastids
+    /// and animal mitochondria keep their order.
+    pub mosaic_in: Option<Vec<String>>,
+    /// Substitutions per site per year separating the two copies of a
+    /// transfer (both lineages together), to turn divergence into years
+    /// (`age` in `events.tsv`, `ages.tsv`).
+    pub rate: Option<f64>,
     /// Below this percent identity, a stretch that is a gene in both
     /// compartments is ancient homology, not a transfer ([`direction`]).
     pub homology_identity: f64,
@@ -117,6 +133,9 @@ impl Default for Options {
             gene_evalue: 1e-5,
             extent_min: 0.2,
             copies_min: 10,
+            copies_in: None,
+            mosaic_in: None,
+            rate: None,
             homology_identity: 90.0,
             threads: 0,
         }
@@ -137,12 +156,14 @@ pub struct Run {
     pub genes: Vec<Gene>,
     /// The events, by host compartment, sequence and position.
     pub events: Vec<Event>,
+    /// [`Options::rate`], for the ages in the tables.
+    pub rate: Option<f64>,
 }
 
 impl Run {
     /// A run from its parts (for callers that time the stages themselves).
     pub fn new(compartments: Compartments, folds: Folds, matches: Vec<Match>, genes: Vec<Gene>, events: Vec<Event>) -> Run {
-        Run { compartments, folds, matches, genes, events }
+        Run { compartments, folds, matches, genes, events, rate: None }
     }
 }
 
@@ -152,11 +173,12 @@ pub fn scan(inputs: &Inputs, opts: &Options) -> Result<Run> {
     let compartments = Compartments::read(inputs, opts.threads)?;
     let folds = fold::find(&compartments, opts)?;
     let (genes, _) = genes::call(&compartments, &inputs.genes, opts)?;
-    let matches = search::find(&compartments, opts)?;
+    let mut matches = search::find(&compartments, opts)?;
     let mut events = event::events(&compartments, &folds, &matches, opts.gap);
     let (nuclear, _) = genes::call_nuclear(&compartments, &inputs.genes, &events, &matches, &genes, opts)?;
     let mut genes = genes;
     genes.splice(0..0, nuclear);
+    direction::split_two_way(&compartments, &folds, &mut matches, &genes, &mut events, opts);
     direction::assign(&compartments, &folds, &matches, &genes, &mut events, opts);
-    Ok(Run { compartments, folds, matches, genes, events })
+    Ok(Run { compartments, folds, matches, genes, events, rate: opts.rate })
 }

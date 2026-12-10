@@ -20,7 +20,7 @@ use crate::{Compartments, Error, Event, Gene, Match, Result, Run};
 /// Writes every table of `run` into `dir` (created if missing):
 /// `compartments.tsv`, `repeats.tsv`, `genes.tsv` (when genes were called),
 /// `hits.tsv`, `events.tsv`, `events.HOST.bed` for each host compartment with
-/// events, `summary.tsv` and `classes.tsv`. Returns the paths written.
+/// events, `summary.tsv`, `classes.tsv` and `ages.tsv`. Returns the paths written.
 pub fn write_all(run: &Run, dir: &Path, prov: &Provenance) -> Result<Vec<PathBuf>> {
     std::fs::create_dir_all(dir).map_err(|e| Error::Output { path: dir.into(), source: e })?;
     let mut written = Vec::new();
@@ -43,7 +43,7 @@ pub fn write_all(run: &Run, dir: &Path, prov: &Provenance) -> Result<Vec<PathBuf
         file("genes.tsv", &|w| genes(w, c, &run.genes))?;
     }
     file("hits.tsv", &|w| hits(w, c, &run.matches, &run.events))?;
-    file("events.tsv", &|w| events(w, c, &run.matches, &run.genes, &run.events))?;
+    file("events.tsv", &|w| events(w, c, &run.matches, &run.genes, &run.events, run.rate))?;
     for host in 0..c.list.len() {
         if run.events.iter().any(|e| e.host == host) {
             file(&format!("events.{}.bed", c.list[host].name), &|w| bed(w, c, &run.events, host))?;
@@ -51,6 +51,7 @@ pub fn write_all(run: &Run, dir: &Path, prov: &Provenance) -> Result<Vec<PathBuf
     }
     file("summary.tsv", &|w| summary(w, c, &run.folds, &run.matches, &run.events))?;
     file("classes.tsv", &|w| classes(w, c, &run.events))?;
+    file("ages.tsv", &|w| ages(w, c, &run.events, run.rate))?;
     Ok(written)
 }
 
@@ -188,11 +189,16 @@ fn place(c: &Compartments, m: &Match) -> String {
 /// MTPT, ...: [`crate::Direction::class`]), `donor`, `recipient`, `path`
 /// (`donor>...>recipient`, one per donor) and `grade` give the direction, and
 /// `evidence` each line's vote with the side it points to in brackets.
-pub fn events(w: &mut dyn Write, c: &Compartments, matches: &[Match], genes: &[Gene], evs: &[Event]) -> std::io::Result<()> {
+/// `divergence` is substitutions per site between the copies (Jukes-Cantor,
+/// [`Event::divergence`]) and `age` that in years at [`crate::Options::rate`];
+/// `probable` names the likely transfer of an unresolved event
+/// ([`crate::Direction::probable`]).
+pub fn events(w: &mut dyn Write, c: &Compartments, matches: &[Match], genes: &[Gene], evs: &[Event], rate: Option<f64>) -> std::io::Result<()> {
     writeln!(
         w,
         "event\thost_comp\thost_seq\thost_start\thost_end\tspan\thost_bp\tother_comps\tother_bp\textent\tn_pieces\t\
-         identity\tevalue\tpieces\trepeat_places\tcopy_of\tother_genes\thost_genes\tclass\tdonor\trecipient\tpath\tgrade\tevidence"
+         identity\tdivergence\tage\tevalue\tpieces\trepeat_places\tcopy_of\tother_genes\thost_genes\tclass\tprobable\tdonor\trecipient\tpath\t\
+         grade\tevidence"
     )?;
     let names = |v: &[usize]| if v.is_empty() { "-".to_string() } else { v.iter().map(|&x| c.list[x].name.as_str()).collect::<Vec<_>>().join(",") };
     for e in evs {
@@ -218,7 +224,7 @@ pub fn events(w: &mut dyn Write, c: &Compartments, matches: &[Match], genes: &[G
             .collect();
         writeln!(
             w,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.4}\t{}\t{:.2}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.4}\t{}\t{:.2}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             e.id,
             c.list[e.host].name,
             c.seq_name(e.host, e.seq),
@@ -231,6 +237,8 @@ pub fn events(w: &mut dyn Write, c: &Compartments, matches: &[Match], genes: &[G
             e.extent,
             e.pieces.len(),
             e.identity(),
+            e.divergence().map_or("-".to_string(), |d| format!("{d:.4}")),
+            age(e.divergence(), rate),
             mmat::blast::evalue(e.evalue),
             pieces.join(";"),
             if alts.is_empty() { "-".to_string() } else { alts.join(";") },
@@ -238,6 +246,7 @@ pub fn events(w: &mut dyn Write, c: &Compartments, matches: &[Match], genes: &[G
             carried(false),
             carried(true),
             d.class(c),
+            d.probable.map_or("-".to_string(), |(x, y)| crate::direction::transfer(c, x, y)),
             names(&d.donors),
             d.recipient.map_or("-", |r| c.list[r].name.as_str()),
             if paths.is_empty() { "-".to_string() } else { paths.join(",") },
@@ -253,15 +262,15 @@ pub fn events(w: &mut dyn Write, c: &Compartments, matches: &[Match], genes: &[G
 /// the events' identities. Transfers come first, most events first; then
 /// `homology`, `conflicting` and `unresolved`.
 pub fn classes(w: &mut dyn Write, c: &Compartments, evs: &[Event]) -> std::io::Result<()> {
-    writeln!(w, "class\tevents\tweak\tmoderate\tstrong\thost_bp\tidentity_median")?;
+    writeln!(w, "class\tevents\tweak\tmoderate\tstrong\thost_bp\tidentity_median\tdivergence_median")?;
     let mut by: BTreeMap<String, Vec<&Event>> = BTreeMap::new();
     for e in evs {
-        by.entry(e.direction.class(c)).or_default().push(e);
+        by.entry(class_label(c, e)).or_default().push(e);
     }
     let last = |k: &str| match k {
         "homology" => 1,
         "conflicting" => 2,
-        "unresolved" => 3,
+        k if k.starts_with("unresolved") => 3,
         _ => 0,
     };
     let mut rows: Vec<(String, Vec<&Event>)> = by.into_iter().collect();
@@ -272,17 +281,85 @@ pub fn classes(w: &mut dyn Write, c: &Compartments, evs: &[Event]) -> std::io::R
         ids.sort_by(f64::total_cmp);
         let n = ids.len();
         let median = if n % 2 == 1 { ids[n / 2] } else { (ids[n / 2 - 1] + ids[n / 2]) / 2.0 };
+        let mut divs: Vec<f64> = es.iter().filter_map(|e| e.divergence()).collect();
+        divs.sort_by(f64::total_cmp);
+        let k = divs.len();
+        let div = match k {
+            0 => "-".to_string(),
+            _ if k % 2 == 1 => format!("{:.4}", divs[k / 2]),
+            _ => format!("{:.4}", (divs[k / 2 - 1] + divs[k / 2]) / 2.0),
+        };
         writeln!(
             w,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{:.2}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{:.2}\t{}",
             class,
             n,
             grade(Grade::Weak),
             grade(Grade::Moderate),
             grade(Grade::Strong),
             es.iter().map(|e| e.host_bp).sum::<u64>(),
-            median
+            median,
+            div
         )?;
+    }
+    Ok(())
+}
+
+/// An event's row label in `classes.tsv` and `ages.tsv`: its class, with
+/// the probable transfer of an unresolved one (`unresolved (probable NUPT)`).
+fn class_label(c: &Compartments, e: &Event) -> String {
+    match e.direction.probable {
+        Some((x, y)) => format!("unresolved (probable {})", crate::direction::transfer(c, x, y)),
+        None => e.direction.class(c),
+    }
+}
+
+/// Years for a divergence at `rate`, or `-`.
+fn age(divergence: Option<f64>, rate: Option<f64>) -> String {
+    match (divergence, rate) {
+        (Some(d), Some(r)) if r > 0.0 => format!("{:.0}", d / r),
+        _ => "-".to_string(),
+    }
+}
+
+/// Divergence bins for `ages.tsv`: substitutions per site.
+const AGE_BINS: [f64; 10] = [0.0, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.15, 0.2, 0.3];
+
+/// `ages.tsv`: how old the transfers are, by the divergence of their two
+/// copies ([`Event::divergence`]): per class (as `classes.tsv` labels them)
+/// and divergence bin, the events and host bases, and the bin's bounds in
+/// years at [`crate::Options::rate`] when given. Saturated events are left out.
+pub fn ages(w: &mut dyn Write, c: &Compartments, evs: &[Event], rate: Option<f64>) -> std::io::Result<()> {
+    writeln!(w, "class\tdivergence_from\tdivergence_to\tyears_from\tyears_to\tevents\thost_bp")?;
+    let mut by: BTreeMap<String, Vec<(usize, u64)>> = BTreeMap::new();
+    for e in evs {
+        let Some(d) = e.divergence() else { continue };
+        let bin = AGE_BINS.partition_point(|&b| b <= d) - 1;
+        by.entry(class_label(c, e)).or_default().push((bin, e.host_bp));
+    }
+    for (class, v) in by {
+        for (bin, &from) in AGE_BINS.iter().enumerate() {
+            let here: Vec<&(usize, u64)> = v.iter().filter(|(b, _)| *b == bin).collect();
+            if here.is_empty() {
+                continue;
+            }
+            let to = AGE_BINS.get(bin + 1).copied();
+            let years = |x: Option<f64>| match (x, rate) {
+                (Some(x), Some(r)) if r > 0.0 => format!("{:.0}", x / r),
+                _ => "-".to_string(),
+            };
+            writeln!(
+                w,
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                class,
+                from,
+                to.map_or("-".to_string(), |t| t.to_string()),
+                years(Some(from)),
+                years(to),
+                here.len(),
+                here.iter().map(|(_, bp)| bp).sum::<u64>()
+            )?;
+        }
     }
     Ok(())
 }
