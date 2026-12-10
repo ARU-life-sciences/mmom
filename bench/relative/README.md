@@ -34,21 +34,23 @@ classes the relative line changed; `agree.py RUN_DIR OLD_RUN_DIR` sets the relat
 the direction the other lines gave in a run without it, and bins the share of empty nuclear sites
 by divergence (events whose nucleus gave the DNA left out, as mmom's fit does).
 
-From the run of 2026-12-10 (4 threads; OLD_RUN_DIR the same scan without `--relative`):
+From the runs of 2026-12-10 (4 threads; OLD_RUN_DIR the same scan without `--relative`). The
+prototype comparison was made before the empty rule took sites with other DNA (below); the tables
+and the other numbers are from `mmom relative` with that rule.
 
 - `acer_mmom_relatives.tsv`, `acer_mmom_split.tsv`, `acer_mmom_vs_prototype.txt`: sycamore against
   field maple. The events are those of the run without a relative (5095 of 5095). The calls agree
   with the prototype's for 3924 of 4051 events; the rest are a call against none, never a reversed
   direction (mmom tests circular organelles doubled, takes a filled organelle site where an event's
   pieces lie in two, and gives `one` rather than `diverged` where the flanks are more than 20 kb
-  plus the site apart). The relative line directs 149 unresolved events (78 NUPT, 51 NUMT, 15
-  nuclear-in-mito, 5 NUMT+NUPT) and raises 202 weak events to moderate and 38 moderate to strong;
-  where it votes on an event the other lines directed, it names the same recipient (241 of 241).
+  plus the site apart). The relative line directs 153 unresolved events (79 NUPT, 53 NUMT, 16
+  nuclear-in-mito, 5 NUMT+NUPT) and raises 210 weak events to moderate and 45 moderate to strong;
+  where it votes on an event the other lines directed, it names the same recipient (256 of 256).
 - `carrot_mmom_relatives.tsv`, `carrot_mmom_split.tsv`: carrot (*Daucus carota*, drDauCaro2.hap1.1)
-  against parsnip (*Pastinaca sativa*, drPasSati1.hap1.1). A deeper split: 401 of 2822 nuclear
+  against parsnip (*Pastinaca sativa*, drPasSati1.hap1.1). A deeper split: 404 of 2822 nuclear
   sites settled, the share empty near one up to a divergence of 0.15 and crossing one half at
-  0.25 (0.21-0.30), from 214 events. The relative line directs 54 unresolved events, and agrees on
-  the recipient where it votes (88 of 88).
+  0.25 (0.21-0.32), from 217 events. The relative line directs 54 unresolved events, and agrees on
+  the recipient where it votes (91 of 91).
 
 In both, the only events where the relative names another recipient than the other lines (14 and
 1) belong to the copies line's families, where it does not vote: a young nuclear copy of a nuclear
@@ -75,12 +77,40 @@ Two mammal pairs from ToL, each a plain scan with the Chordata gene set
   with an interval of 0.0007 to 0.16.
 - `squirrel_mmom_relatives.tsv`, `squirrel_mmom_split.tsv`: red squirrel (*Sciurus vulgaris*,
   mSciVul1.2, 2.9 Gb) against grey squirrel (*S. carolinensis*, mSciCar1.2). 102 events (94 NUMT,
-  8 unresolved) in 27 s; 91 sites settle, 8 empty. Every NUMT below a divergence of 0.15 that
-  settles is empty and all but one above it filled, and the split falls at 0.142 (0.105 to 0.157),
+  8 unresolved) in 27 s; 92 sites settle, 9 empty. Every NUMT below a divergence of 0.15 that
+  settles is empty and all but one above it filled, and the split falls at 0.142 (0.112 to 0.159),
   about three times the anchors' differences (0.051), as the fast mitochondrial copy would make it.
-  The relative line agrees with the gene line where both speak (7 of 7) and resolves one event.
-  The youngest NUMT, 14.3 kb at 97.8% identity, is `unclear` in the grey squirrel (part of it
-  aligns there); the one empty site above the split (69% identity) is more likely a loss in the
-  grey squirrel than a young insertion, which still gives the right direction.
+  The relative line agrees with the gene line where both speak (8 of 8) and resolves one event.
+  The youngest NUMT, 14.3 kb at 97.8% identity, is empty in the grey squirrel with 4.9 kb of other
+  DNA in its place (below); the one empty site above the split (69% identity) is more likely a
+  loss in the grey squirrel than a young insertion, which still gives the right direction.
 
 `mmom relative` took 57-75 s for the bats and 87-104 s for the squirrels, at most 2.8 GB.
+
+## Sites with other DNA: the empty rule
+
+The squirrel's youngest NUMT was `unclear` because the grey squirrel has 4.9 kb of other DNA where
+it sits, and the rule then wanted the flanks to meet within 100 bases plus a tenth of the insert.
+Two scripts test changes to the rule on the prototype's alignments (`run.sh`'s
+`windows.paf.gz`), for the four pairs (2026-12-10):
+
+- `rules.py PLAIN_RUN REL_RUN windows.paf.gz > states.tsv` gives each nuclear site's state under
+  mmom's rule as it was and four candidates (no cap of 64 anchors a side; anchors kept when B lacks
+  flank as well as the insert; *room*, empty when the edges lie under half the insert apart; both),
+  beside mmom's own. Under the old rule it agrees with mmom for all 102 squirrel and 28 bat sites,
+  4813 of 5082 sycamore and 2761 of 2822 carrot sites (nearly all the rest `one` against `none`).
+  Letting B lack flank too empties old sites: in sycamore, empty sites past a divergence of 0.3 go
+  from 6 to 89. The room rule moves 29 unclear sites to empty (24 sycamore, 4 carrot, 1 squirrel),
+  most of them young.
+- `gaps.py pick DIR PLAIN_RUN`, then the `mmft extract` lines in its header, then
+  `gaps.py what DIR`, says what B has between the edges of those 29 sites and of up to 40 diverged
+  ones a pair: N bases, BLAST matches to the insert and to B's organelles, and the 16-mers it shares
+  with the insert. `results/room_gaps.tsv` has the three pairs: 28 of the 29 hold none of the
+  insert and no organelle DNA (at most 4 shared 16-mers); one old carrot site holds 347 bases of
+  the insert at 86% (24 shared), so mmom's empty rule asks for fewer than 10 (`relative::SHARED`).
+  Diverged sites are mostly other DNA too (7 of 85 with organelle DNA, 4 with some of the insert).
+
+With the rule, `mmom relative` makes 21 more calls in sycamore, 3 in carrot and 1 in the squirrel
+(E26, mito>nuclear); the 21 on events that the other lines had directed all name the same
+recipient. The splits barely move (sycamore 0.0425 to 0.0434; carrot 0.2466 to 0.2464; squirrel
+0.142 as before), and the bats are unchanged.

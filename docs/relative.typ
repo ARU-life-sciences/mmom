@@ -49,10 +49,12 @@ A on each side of the site, within 20 kb, on one sequence and strand of B. The n
 the site's edges in B, and the site is then:
 
 - *filled* when at least half of A's stretch aligns between them: B has it at the same place;
-- *empty* when the edges lie within 100 bases plus a tenth of the stretch's length of each other
-  and at most a fifth of the stretch aligns there: B has the site without it;
+- *empty* when at most a fifth of the stretch aligns there, the edges lie less than half the
+  stretch's length apart (or within 100 bases plus a tenth of it, for a short one), and B's bases
+  between them share fewer than 10 16-mers with the stretch: B has the site without it, though
+  perhaps with other, shorter DNA there;
 - *diverged* when the edges lie at least half the stretch's length apart but less than half of it
-  aligns: B has something there that doesn't match (a decayed copy, or another insertion);
+  aligns: B has something there that doesn't match (another insertion, or a decayed copy);
 - *one* or *none* when only one side, or neither, has an anchor.
 
 #figure(
@@ -68,11 +70,12 @@ the site's edges in B, and the site is then:
   caption: [What the two sites' states say.],
 ) <tab-calls>
 
-An empty site is evidence of an insertion only if it is the precise pre-insertion state. A deletion
-in B that happens to remove exactly A's insert and nothing else is unlikely, and the edges must
-meet within 100 bases plus a tenth of the stretch's length. Even so, one relative cannot fully tell an
-insertion in A from a loss in B; a second, more distant relative (an outgroup) can, because a
-loss in B leaves the site filled in the outgroup.
+An empty site is evidence of an insertion because B has the flanks in order with none of the
+insert between them. B may have other DNA there, as insertions often come with a small deletion or
+gain a transposon later, but less than half the insert's length and nothing like it (see As built).
+A deletion in B that removes A's insert and little else is unlikely. Even so, one relative cannot
+fully tell an insertion in A from a loss in B; a second, more distant relative (an outgroup) can,
+because a loss in B leaves the site filled in the outgroup.
 
 = The prototype: sycamore against field maple
 
@@ -243,25 +246,58 @@ its sequence, has no left anchor and no call. The split falls at a divergence of
 
 On the maples, mmom repeats the prototype: of the 4,051 events the prototype tested (homology
 left out), 3,924 have the same call, and the rest are a call against none, never a direction
-reversed. The relative line directs 149 events that were unresolved (78 NUPT, 51 NUMT, 15
-nuclear-in-mito, 5 NUMT+NUPT), raises 202 weak events to moderate and 38 moderate to strong, and
-where it votes on an event the other lines had directed it names the same recipient, 241 times of
-241. The share of empty nuclear sites falls from 0.87–0.94 below a divergence of 0.02 to 0.07 or
-less past 0.1, and the fit puts the split at 0.043 (0.039 to 0.047). Carrot against parsnip is a deeper
-split: only 401 of 2,822 nuclear sites settle, nearly every one empty up to a divergence of 0.15,
-and the split falls at 0.25 (0.21 to 0.30) from 214 events, close to where divergence saturates,
-so parsnip is near the limit of a useful relative for carrot. There the line directs 54 unresolved
-events and agrees on the recipient 88 times of 88. In both pairs the only events where the
+reversed. With the empty rule as it now stands (below), the relative line directs 153 events
+that were unresolved (79 NUPT, 53 NUMT, 16 nuclear-in-mito, 5 NUMT+NUPT), raises 210 weak events
+to moderate and 45 moderate to strong, and where it votes on an event the other lines had directed
+it names the same recipient, 256 times of 256. The share of empty nuclear sites falls from
+0.87–0.94 below a divergence of 0.02 to 0.08 or less past 0.1, and the fit puts the split at 0.043
+(0.040 to 0.047). Carrot against parsnip is a deeper split: only 404 of 2,822 nuclear sites settle,
+nearly every one empty up to a divergence of 0.15, and the split falls at 0.25 (0.21 to 0.32) from
+217 events, close to where divergence saturates, so parsnip is near the limit of a useful relative
+for carrot. There the line directs 54 unresolved events and agrees on the recipient 91 times of 91. In both pairs the only events where the
 relative names another recipient than the other lines (14 and 1) belong to the copies line's
 families, where it does not vote, as designed.
 
 Two mammal pairs test the animal side, where NUMTs are few and the mitochondrial copy changes
-fastest. Red squirrel against grey squirrel: the scan finds 102 events (94 NUMT), 91 of their
-nuclear sites settle, and 7 of the 8 empty ones are all the settled NUMTs below a divergence of
-0.15; the eighth, at 69% identity, was more likely lost in the grey squirrel. The split falls at 0.142
-(0.105 to 0.157), about three times the anchors' differences, as a mitochondrial clock several
-times the nuclear one would place it; the relative line agrees with the genes line 7 times of 7
-and resolves one event. The youngest NUMT, 14.3 kb at 97.8% identity, is `unclear` in the grey
-squirrel, which shows the limit of reading a site from flanks. Two sister pipistrelles settle all
+fastest. Red squirrel against grey squirrel: the scan finds 102 events (94 NUMT), 92 of their
+nuclear sites settle, and 8 of the 9 empty ones are all the settled NUMTs below a divergence of
+0.15; the ninth, at 69% identity, was more likely lost in the grey squirrel. The split falls at 0.142
+(0.112 to 0.159), about three times the anchors' differences, as a mitochondrial clock several
+times the nuclear one would place it; the relative line agrees with the genes line 8 times of 8
+and resolves one event. Two sister pipistrelles settle all
 28 sites but only 2 are empty, and a fit on two events gave a split with an interval two hundredfold
 wide; mmom now places a split only with at least 5 empty and 5 filled sites.
+
+== Sites with other DNA in the relative
+
+The largest young NUMTs were the ones the relative left unsettled. The red squirrel's youngest,
+14.3 kb at 97.8% identity and most of its mitochondrion, sits where the grey squirrel has 4.9 kb of
+other DNA between flanks that align: no N, nothing mitochondrial, nothing like the insert. The rule
+then asked for the edges to meet within 100 bases plus a tenth of the stretch, so the site was
+`unclear`. An insertion that came with a small deletion, or a site that later took a transposon,
+looks like this; so does a site where B keeps a decayed copy of the insert that doesn't align. The
+rule now takes a site to be empty when less than half the insert's length lies between the edges
+and none of it is the insert: B's bases there must share fewer than 10 distinct 16-mers (either
+strand) with it. In the three pairs this moves 29 unclear sites to empty (24 in sycamore, 4 in
+carrot, and the squirrel's NUMT), and they are young: in sycamore 2.9% of the settled sites below a
+divergence of 0.05 against 0.3% of those over 0.15. BLAST finds none of the insert and no organelle
+DNA in 28 of them. The 29th, an old carrot event (divergence 0.23), has 347 of its 351 bases
+matching the insert at 86% identity, a copy FastGA didn't align; it shares 24 16-mers with the
+insert where the others share at most 4, and the check keeps it `unclear`
+(`bench/relative/results/room_gaps.tsv`). mmom then makes 21 more calls in sycamore, 3 in carrot
+and 1 in the squirrel. The 21 on events that the other lines had directed all name the same
+recipient, 4 direct sycamore events for the first time, and the splits barely move (0.0425 to 0.0434
+in sycamore).
+
+The next largest, 6 kb at 95%, stays unsettled, as it should. Beside it the red squirrel has 6.4 kb of
+a repeat with dozens of copies in the grey squirrel (an L1-sized element), and the grey squirrel
+lacks both: its flanks meet with 12.7 kb of the red squirrel's sequence missing between them. That is
+an insertion of both in the red squirrel or a deletion in the grey, and the flanks can't say which.
+Letting the relative lack flank beside the insert as well (and lifting the cap of 64 anchors a side,
+which here kept the right one out) shows what it would cost: in sycamore the empty sites past a
+divergence of 0.3 rise from 6 to 89, and the empty share of each bin past 0.15 from 0.02–0.07 to
+0.18–0.25, deletions and rearrangements read as young insertions. So the site's projected edges
+must still lie no more than 1 kb inside each other, and such sites stay `one` or `diverged`.
+`bench/relative/rules.py` compares the rules on the prototype's alignments; under the rule mmom
+then had, it gives mmom's state for all 102 squirrel sites and 28 bat sites, and for 4,813 of
+5,082 sycamore sites (nearly all the rest `one` against `none`).

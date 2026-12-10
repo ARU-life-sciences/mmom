@@ -35,11 +35,15 @@
 //! bases to the edge). Then the site is:
 //!
 //! - **filled**: half its bases or more align between those edges;
-//! - **empty**: the edges lie within [`JOIN`] bases plus a tenth of the
-//!   site's length of each other, and a fifth of its bases or fewer align
-//!   there;
+//! - **empty**: a fifth of its bases or fewer align there, the edges lie
+//!   under half the site's length apart (or within [`JOIN`] bases plus a
+//!   tenth of it), and the relative's bases between them share fewer than
+//!   [`SHARED`] 16-mers with the site's: the relative has the place without
+//!   the insert, though often with other DNA (an indel where the insert went
+//!   in, or a later insertion; a 14 kb NUMT in a squirrel has 5 kb of other
+//!   DNA at its place in the other squirrel);
 //! - **diverged**: the edges lie at least half the site's length apart but
-//!   under half of it aligns (a decayed copy, or another insertion);
+//!   under half of it aligns (another insertion there, or a decayed copy);
 //! - **unclear** otherwise; **one** or **none** when one side, or neither,
 //!   has anchors.
 //!
@@ -61,7 +65,7 @@
 //! divergence `K` is `K / K*` splits old, and with the split's date `T`
 //! about `T K / K*` years: the relative's implied rate, `K* / T`, stands in
 //! for [`Options::rate`](crate::Options::rate) when that isn't given.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -69,7 +73,7 @@ use mmat::Genome;
 use mmat::align::{self, AlignOptions};
 
 use crate::direction::{Line, Vote};
-use crate::{Compartments, Error, Event, Inputs, Match, Options, Result};
+use crate::{Compartment, Compartments, Error, Event, Inputs, Match, Options, Result};
 
 /// Bases either side of a site searched for anchors, and of a nuclear event
 /// aligned.
@@ -77,8 +81,15 @@ pub const WINDOW: u64 = 20_000;
 /// Aligned bases an anchor needs outside the site.
 pub const ANCHOR: u64 = 500;
 /// How far apart an empty site's edges may lie in the relative, plus a tenth
-/// of the site's length.
+/// of the site's length, however short the site (else under half its length).
 pub const JOIN: u64 = 100;
+/// Distinct 16-mers (either strand) that the relative's bases between an
+/// empty site's edges may share with the site's, less one: at this many it
+/// holds some of the insert, unaligned (a partial or decayed copy), and the
+/// site is unclear.
+pub const SHARED: usize = 10;
+/// The k-mer length for [`SHARED`].
+const K: usize = 16;
 
 /// A relative's genome, as given: `PATH`, or `PATH=MYA` with the split's
 /// date in millions of years.
@@ -129,9 +140,10 @@ fn name_of(p: &Path) -> String {
 pub enum State {
     /// The relative has the stretch at the same place.
     Filled,
-    /// The relative has the place without it.
+    /// The relative has the place without it (other DNA there, if any, shorter
+    /// than half the stretch and not like it).
     Empty,
-    /// The relative has something else there.
+    /// The relative has something else there, at least half as long.
     Diverged,
     /// Anchored on both sides, but none of the above.
     Unclear,
@@ -298,8 +310,10 @@ impl Index {
     }
 
     /// The state of `s..t` of sequence `seq` of compartment `comp`, with the
-    /// anchors' divergence.
-    fn state(&self, comp: usize, seq: usize, s: u64, t: u64) -> (State, Option<f64>) {
+    /// anchors' divergence; `holds(tseq, lo, hi)` says whether the relative's
+    /// bases `lo..hi` of `tseq` hold some of the site (asked only of a site
+    /// that would otherwise be empty).
+    fn state(&self, comp: usize, seq: usize, s: u64, t: u64, holds: impl Fn(usize, u64, u64) -> bool) -> (State, Option<f64>) {
         let Some((v, longest)) = self.by.get(&(comp, seq)) else { return (State::None, None) };
         let span = t - s;
         let from = s.saturating_sub(WINDOW + longest);
@@ -350,9 +364,11 @@ impl Index {
                 end = y;
             }
         }
+        // room for under half the site (or a short site's JOIN), holding none of it
+        let room = gap <= (JOIN + span / 10) as f64 || 2.0 * gap < span as f64;
         let state = if 2 * covered >= span {
             State::Filled
-        } else if gap <= (JOIN + span / 10) as f64 && 5 * covered <= span {
+        } else if 5 * covered <= span && room && !(gap >= K as f64 && holds(tseq, bl.min(br).max(0.0) as u64, bl.max(br).ceil() as u64)) {
             State::Empty
         } else if gap >= span as f64 / 2.0 {
             State::Diverged
@@ -385,6 +401,60 @@ fn letters(g: &Genome, seq: usize, circular: bool) -> Vec<u8> {
         g.letters(seq, 0, n, &mut v);
     }
     v
+}
+
+/// Appends bases `start..end` of sequence `seq`: round the origin of a
+/// circular one (on a doubled sequence's coordinates, at most once round),
+/// cut at the end of a linear one.
+fn read(c: &Compartment, seq: usize, start: u64, end: u64, out: &mut Vec<u8>) {
+    let n = c.genome.seq_len(seq);
+    if n == 0 {
+        return;
+    }
+    let end = if c.circular[seq] { end.min(start + n) } else { end.min(n) };
+    let mut x = start;
+    while x < end {
+        let p = x % n;
+        let y = (p + (end - x)).min(n);
+        c.genome.letters(seq, p, y, out);
+        x += y - p;
+    }
+}
+
+/// Whether bases `lo..hi` of the relative's sequence `tseq` share at least
+/// [`SHARED`] distinct 16-mers, either strand, with `s..t` of this genome's
+/// sequence `seq`.
+#[allow(clippy::too_many_arguments)]
+fn shares(a: &Compartment, seq: usize, s: u64, t: u64, b: &Compartment, tseq: usize, lo: u64, hi: u64) -> bool {
+    let mut v = Vec::new();
+    read(a, seq, s, t, &mut v);
+    let mine: HashSet<u32> = kmers(&v).collect();
+    v.clear();
+    read(b, tseq, lo, hi, &mut v);
+    let mut seen = HashSet::new();
+    kmers(&v).filter(|k| mine.contains(k)).any(|k| seen.insert(k) && seen.len() >= SHARED)
+}
+
+/// The [`K`]-mers of `v`, each the lesser of its two strands (2 bits a
+/// base), skipping any with a letter other than A, C, G or T.
+fn kmers(v: &[u8]) -> impl Iterator<Item = u32> + '_ {
+    let (mut f, mut r, mut n) = (0u32, 0u32, 0usize);
+    v.iter().filter_map(move |&c| {
+        let x = match c {
+            b'A' | b'a' => 0,
+            b'C' | b'c' => 1,
+            b'G' | b'g' => 2,
+            b'T' | b't' => 3,
+            _ => {
+                n = 0;
+                return None;
+            }
+        };
+        f = (f << 2) | x;
+        r = (r >> 2) | ((3 - x) << (2 * K - 2));
+        n += 1;
+        (n >= K).then(|| f.min(r))
+    })
 }
 
 /// Windows of [`WINDOW`] bases around the nuclear events, merged: (sequence, start, end).
@@ -422,10 +492,13 @@ pub fn compare(comps: &Compartments, matches: &[Match], events: &[Event], relati
     let mut ao = AlignOptions::default();
     ao.threads = opts.threads;
     let mut index = Index::default();
+    // the relative's compartment for each of this genome's aligned to it
+    let mut partner: HashMap<usize, usize> = HashMap::new();
     let dv = |a: &align::GenomeAlignment| a.diffs as f64 / a.block_len().max(1) as f64;
     // the nucleus, in windows
     let mut window_bp = 0;
     if let (Some(n), Some(rn)) = (comps.find(crate::NUCLEAR), rel.find(crate::NUCLEAR)) {
+        partner.insert(n, rn);
         let w = windows(comps, events);
         let g = &comps.list[n].genome;
         let seqs: Vec<(String, Vec<u8>)> = w
@@ -453,6 +526,7 @@ pub fn compare(comps: &Compartments, matches: &[Match], events: &[Event], relati
     let mut organelles = Vec::new();
     for (c, comp) in comps.list.iter().enumerate().filter(|(_, x)| !x.is_nuclear()) {
         let Some(rc) = rel.find(&comp.name) else { continue };
+        partner.insert(c, rc);
         organelles.push(c);
         let r = &rel.list[rc];
         let a = Genome::from_seqs((0..comp.genome.len()).map(|s| (comp.genome.name(s).as_bytes().to_vec(), letters(&comp.genome, s, comp.circular[s]))));
@@ -466,12 +540,18 @@ pub fn compare(comps: &Compartments, matches: &[Match], events: &[Event], relati
         })?;
     }
     index.sort();
+    // whether the relative's bases between a site's edges hold some of it
+    let holds = |comp: usize, seq: usize, s: u64, t: u64| {
+        let partner = &partner;
+        let rel = &rel;
+        move |tseq: usize, lo: u64, hi: u64| partner.get(&comp).is_some_and(|&rc| shares(&comps.list[comp], seq, s, t, &rel.list[rc], tseq, lo, hi))
+    };
     let mut anchors = Vec::new();
     let sites: Vec<Sites> = events
         .iter()
         .map(|e| {
             let (hs, ht) = site(comps, e.host, e.seq, e.start, e.end);
-            let (host, dv) = index.state(e.host, e.seq, hs, ht);
+            let (host, dv) = index.state(e.host, e.seq, hs, ht, holds(e.host, e.seq, hs, ht));
             if comps.list[e.host].is_nuclear() {
                 anchors.extend(dv);
             }
@@ -489,7 +569,7 @@ pub fn compare(comps: &Compartments, matches: &[Match], events: &[Event], relati
                 .iter()
                 .map(|m| {
                     let (os, ot) = site(comps, m.a.comp, m.a.seq, m.a.start, m.a.end);
-                    (m.a.comp, index.state(m.a.comp, m.a.seq, os, ot).0)
+                    (m.a.comp, index.state(m.a.comp, m.a.seq, os, ot, holds(m.a.comp, m.a.seq, os, ot)).0)
                 })
                 .collect();
             let (other_comp, other) = tested.iter().copied().find(|t| t.1 == State::Filled).unwrap_or(tested[0]);
@@ -631,32 +711,101 @@ mod tests {
     fn site_states() {
         // site 10,000..12,000 of this genome
         let (s, t) = (10_000, 12_000);
+        let no = |_: usize, _: u64, _: u64| false;
         // one alignment through it: filled
-        assert_eq!(index(vec![al(5000, 17_000, 105_000, 117_000, false)]).state(0, 0, s, t).0, State::Filled);
+        assert_eq!(index(vec![al(5000, 17_000, 105_000, 117_000, false)]).state(0, 0, s, t, no).0, State::Filled);
         // flanks that meet in the relative: empty, on either strand
         let empty = index(vec![al(5000, 10_000, 105_000, 110_000, false), al(12_000, 17_000, 110_030, 115_030, false)]);
-        assert_eq!(empty.state(0, 0, s, t), (State::Empty, Some(0.05)));
+        assert_eq!(empty.state(0, 0, s, t, no), (State::Empty, Some(0.05)));
         let rev = index(vec![al(5000, 10_000, 205_000, 210_000, true), al(12_000, 17_000, 200_000, 205_000, true)]);
-        assert_eq!(rev.state(0, 0, s, t).0, State::Empty);
+        assert_eq!(rev.state(0, 0, s, t, no).0, State::Empty);
         // flanks 2 kb apart with nothing aligning between: diverged; with the site there: filled
         let gap = vec![al(5000, 10_000, 105_000, 110_000, false), al(12_000, 17_000, 112_000, 117_000, false)];
-        assert_eq!(index(gap.clone()).state(0, 0, s, t).0, State::Diverged);
+        assert_eq!(index(gap.clone()).state(0, 0, s, t, no).0, State::Diverged);
         let mut with = gap;
         with.push(al(10_100, 11_900, 110_100, 111_900, false));
-        assert_eq!(index(with).state(0, 0, s, t).0, State::Filled);
+        assert_eq!(index(with).state(0, 0, s, t, no).0, State::Filled);
         // the site elsewhere in the relative is no help: flanks meet here, so empty
         let mut away = vec![al(5000, 10_000, 105_000, 110_000, false), al(12_000, 17_000, 110_000, 115_000, false)];
         away.push(al(10_000, 12_000, 900_000, 902_000, false));
-        assert_eq!(index(away).state(0, 0, s, t).0, State::Empty);
+        assert_eq!(index(away).state(0, 0, s, t, no).0, State::Empty);
         // flanks on different sequences or strands, or one flank: one; no alignment: none
         let mut two = index(vec![al(5000, 10_000, 105_000, 110_000, false)]);
         two.add(0, 0, Al { tseq: 1, ..al(12_000, 17_000, 110_000, 115_000, false) });
         two.sort();
-        assert_eq!(two.state(0, 0, s, t).0, State::One);
-        assert_eq!(index(vec![al(12_000, 17_000, 110_000, 115_000, true)]).state(0, 0, s, t).0, State::One);
-        assert_eq!(index(vec![]).state(0, 0, s, t).0, State::None);
+        assert_eq!(two.state(0, 0, s, t, no).0, State::One);
+        assert_eq!(index(vec![al(12_000, 17_000, 110_000, 115_000, true)]).state(0, 0, s, t, no).0, State::One);
+        assert_eq!(index(vec![]).state(0, 0, s, t, no).0, State::None);
         // anchors too short (under 500 aligned bases outside the site) don't count
-        assert_eq!(index(vec![al(9600, 10_000, 109_600, 110_000, false), al(12_000, 17_000, 110_000, 115_000, false)]).state(0, 0, s, t).0, State::One);
+        assert_eq!(index(vec![al(9600, 10_000, 109_600, 110_000, false), al(12_000, 17_000, 110_000, 115_000, false)]).state(0, 0, s, t, no).0, State::One);
+        // 800 bases of other DNA between the flanks: room for under half the site, so empty,
+        // unless they hold some of it (unclear); 1000 or more: diverged
+        let other = |b: u64| index(vec![al(5000, 10_000, 105_000, 110_000, false), al(12_000, 17_000, 110_000 + b, 115_000 + b, false)]);
+        assert_eq!(other(800).state(0, 0, s, t, no).0, State::Empty);
+        let asked = std::cell::Cell::new(None);
+        let held = |tseq: usize, lo: u64, hi: u64| {
+            asked.set(Some((tseq, lo, hi)));
+            true
+        };
+        assert_eq!(other(800).state(0, 0, s, t, held).0, State::Unclear);
+        assert_eq!(asked.get(), Some((0, 110_000, 110_800)));
+        assert_eq!(other(999).state(0, 0, s, t, no).0, State::Empty);
+        assert_eq!(other(1000).state(0, 0, s, t, no).0, State::Diverged);
+        // a short site keeps JOIN plus a tenth: 120 bases for 200
+        let short = |b: u64| index(vec![al(5000, 10_000, 105_000, 110_000, false), al(10_200, 15_000, 110_000 + b, 114_800 + b, false)]);
+        assert_eq!(short(120).state(0, 0, s, s + 200, no).0, State::Empty);
+        assert_eq!(short(121).state(0, 0, s, s + 200, no).0, State::Diverged);
+    }
+
+    #[test]
+    fn shared_kmers_find_an_unaligned_copy() {
+        let mut rng = crate::simulate::Rng::new(3);
+        let mut random = |n: usize| -> Vec<u8> { (0..n).map(|_| b"ACGT"[rng.below(4) as usize]).collect() };
+        let insert = random(2000);
+        // 400 bases of it with one base in ten changed, at random
+        let mut copy: Vec<u8> = insert[300..700].to_vec();
+        let mut flip = crate::simulate::Rng::new(4);
+        for c in copy.iter_mut() {
+            if flip.unit() < 0.1 {
+                *c = if *c == b'A' { b'C' } else { b'A' };
+            }
+        }
+        let rc = |v: &[u8]| -> Vec<u8> { v.iter().rev().map(|&c| match c { b'A' => b'T', b'C' => b'G', b'G' => b'C', _ => b'A' }).collect() };
+        let other = random(3000);
+        let comp = |seqs: Vec<Vec<u8>>, circular: bool| {
+            let n = seqs.len();
+            let g = Genome::from_seqs(seqs.iter().enumerate().map(|(i, v)| (format!("s{i}").into_bytes(), v.as_slice())));
+            Compartment::new("nuclear", g, vec![circular; n], vec![crate::compartment::Source::Default; n])
+        };
+        let a = comp(vec![[random(500), insert.clone(), random(500)].concat()], false);
+        // the relative: other DNA, the copy, its reverse, soft-masked, then 24 and 25 bases of the insert
+        let b = comp(vec![[other.clone(), copy.clone(), rc(&copy), copy.to_ascii_lowercase(), insert[1000..1024].to_vec(), insert[1000..1025].to_vec()].concat()], false);
+        assert!(!shares(&a, 0, 500, 2500, &b, 0, 0, 3000));
+        assert!(shares(&a, 0, 500, 2500, &b, 0, 2900, 3400));
+        assert!(shares(&a, 0, 500, 2500, &b, 0, 3400, 3800));
+        assert!(shares(&a, 0, 500, 2500, &b, 0, 3800, 4200));
+        // too little of it: 9 distinct 16-mers is not enough, 10 is
+        assert!(!shares(&a, 0, 500, 2500, &b, 0, 4200, 4224));
+        assert!(shares(&a, 0, 500, 2500, &b, 0, 4224, 4249));
+        // N breaks k-mers
+        let nn: Vec<u8> = copy.iter().enumerate().map(|(i, &c)| if i % 12 == 0 { b'N' } else { c }).collect();
+        assert!(!shares(&a, 0, 500, 2500, &comp(vec![nn], false), 0, 0, 400));
+        // reading round a circular sequence's origin, and stopping at a linear one's end
+        let ring = comp(vec![b"ACGTTTGCA".to_vec()], true);
+        let mut v = Vec::new();
+        read(&ring, 0, 7, 12, &mut v);
+        assert_eq!(v, b"CAACG");
+        v.clear();
+        read(&ring, 0, 9, 40, &mut v);
+        assert_eq!(v, b"ACGTTTGCA");
+        let line = comp(vec![b"ACGTTTGCA".to_vec()], false);
+        v.clear();
+        read(&line, 0, 7, 12, &mut v);
+        assert_eq!(v, b"CA");
+        // the k-mers of a sequence and its reverse complement are the same
+        let x: HashSet<u32> = kmers(&insert).collect();
+        assert_eq!(x, kmers(&rc(&insert)).collect::<HashSet<u32>>());
+        assert_eq!(kmers(&insert).count(), insert.len() - K + 1);
     }
 
     #[test]

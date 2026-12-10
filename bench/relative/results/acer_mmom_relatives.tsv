@@ -1,2 +1,2 @@
-relative	split_mya	organelles	window_bp	nuclear_events	filled	empty	diverged	unclear	one	none	to_host	to_other	older	flank_divergence	split_divergence	split_low	split_high	split_events	implied_rate	seconds
-GCA_954870605.1	-	mito,plastid	157354502	5082	1629	553	811	47	1300	742	407	27	1106	0.1222	0.0425	0.0390	0.0469	1688	-	69.7
+relative	split_mya	organelles	window_bp	nuclear_events	filled	empty	diverged	unclear	one	none	to_host	to_other	older	flank_divergence	split_divergence	split_low	split_high	split_events	implied_rate
+GCA_954870605.1	-	mito,plastid	157354502	5082	1629	577	811	23	1300	742	427	28	1106	0.1222	0.0434	0.0397	0.0470	1709	-

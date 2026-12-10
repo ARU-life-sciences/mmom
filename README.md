@@ -86,8 +86,9 @@ donor's stretch filled; one that split after has both filled. mmom aligns the re
 genome as FastGA aligns genomes (mmat's `align`): the nucleus only in windows of 20 kb around the
 nuclear events, and each organelle against the relative's of the same name (from its headers).
 Each event's host site and other side (its largest piece; or the largest in an organelle whose site
-is filled, where its pieces lie in two) is then `filled`, `empty`, `diverged` (the flanks far
-apart), `unclear`, `one` (an anchor on one side only) or `none`, from the alignments of at least
+is filled, where its pieces lie in two) is then `filled`, `empty` (other DNA between the flanks, if
+any, under half the insert's length and sharing fewer than 10 16-mers with it), `diverged` (the
+flanks far apart), `unclear`, `one` (an anchor on one side only) or `none`, from the alignments of at least
 500 bases nearest the site on each side. Host empty and other filled: the host received the DNA
 after the split; host filled and other empty: the other side did; both filled: the transfer is
 older. The first two are the relative line's votes. It doesn't vote where 10 or more nuclear events
@@ -118,9 +119,9 @@ replaces it, to add its date.
 `relatives.tsv` also gives `flank_divergence`, the differences per aligned column of the anchors
 (FastGA's, gaps included), which says how far the relative is but is not on the events' clock.
 Sycamore (*Acer pseudoplatanus*, 1.26 Gb) against field maple (*Acer campestre*, 566 Mb) adds 70 s
-on 4 threads (157 Mb of windows) and settles 2182 of 5082 nuclear sites, with the split at a
-divergence of 0.043; carrot against parsnip, a deeper split, adds 83 s and settles 401 of 2822.
-In mammals, red against grey squirrel settles 91 of 102 NUMT sites (8 young) with the split at
+on 4 threads (157 Mb of windows) and settles 2206 of 5082 nuclear sites, with the split at a
+divergence of 0.043; carrot against parsnip, a deeper split, adds 83 s and settles 404 of 2822.
+In mammals, red against grey squirrel settles 92 of 102 NUMT sites (9 young) with the split at
 0.142, and two sister pipistrelles settle all 28 but find only 2 young NUMTs, too few to place it.
 `docs/relative.pdf` has the design and the results; `bench/relative/` the prototype and the checks.
 
