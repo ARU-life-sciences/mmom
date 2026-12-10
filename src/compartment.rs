@@ -28,6 +28,10 @@ pub struct Inputs {
     pub assign: Vec<(String, Vec<String>)>,
     /// Organelle sequences to treat as linear; the others are circular.
     pub linear: Vec<String>,
+    /// Gene-family models (DNA profile HMMs, as OatkDB builds them) for an
+    /// organelle, as (compartment, file): each organelle is scanned with its
+    /// own set.
+    pub genes: Vec<(String, PathBuf)>,
 }
 
 impl Inputs {

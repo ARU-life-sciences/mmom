@@ -53,16 +53,20 @@
 #![warn(missing_docs)]
 
 pub mod compartment;
+pub mod direction;
 pub mod error;
 pub mod event;
 pub mod fold;
+pub mod genes;
 pub mod output;
 pub mod search;
 
 pub use compartment::{Compartment, Compartments, Inputs, NUCLEAR};
 pub use error::{Error, Result};
+pub use direction::{Direction, Grade};
 pub use event::Event;
 pub use fold::{Folds, Place, Repeat};
+pub use genes::Gene;
 pub use search::{Match, Side};
 
 /// Settings for [`scan`]. Start from [`Options::default`] and set fields.
@@ -83,15 +87,39 @@ pub struct Options {
     /// Fold organelle repeats of at least this percent identity (and
     /// [`min_len`](Options::min_len) columns) onto one copy.
     pub fold_identity: f64,
+    /// Keep gene calls with E-values up to this.
+    pub gene_evalue: f64,
+    /// The extent line of [`direction`] votes when an event covers at least
+    /// this share of a compartment's folded length.
+    pub extent_min: f64,
+    /// The copies line of [`direction`] votes for the nucleus when at least
+    /// this many nuclear events share an organelle stretch.
+    pub copies_min: usize,
+    /// Below this percent identity, a stretch that is a gene in both
+    /// compartments is ancient homology, not a transfer ([`direction`]).
+    pub homology_identity: f64,
     /// Threads; 0 means `$LSB_DJOB_NUMPROC`, else every core.
     pub threads: usize,
 }
 
 impl Default for Options {
     /// e-value 1e-10, 100 columns, a gap of 2,000 bases, 20,000 bases
-    /// wrapped, repeats of 99% identity folded.
+    /// wrapped, repeats of 99% identity folded, gene calls of e-value 1e-5,
+    /// an extent of 0.2, 10 copies and homology below 90% identity for the
+    /// direction rules.
     fn default() -> Self {
-        Options { evalue: 1e-10, min_len: 100, gap: 2_000, wrap: 20_000, fold_identity: 99.0, threads: 0 }
+        Options {
+            evalue: 1e-10,
+            min_len: 100,
+            gap: 2_000,
+            wrap: 20_000,
+            fold_identity: 99.0,
+            gene_evalue: 1e-5,
+            extent_min: 0.2,
+            copies_min: 10,
+            homology_identity: 90.0,
+            threads: 0,
+        }
     }
 }
 
@@ -105,22 +133,30 @@ pub struct Run {
     pub folds: Folds,
     /// Every alignment kept, in search order.
     pub matches: Vec<Match>,
+    /// The organelles' gene calls (none without gene sets).
+    pub genes: Vec<Gene>,
     /// The events, by host compartment, sequence and position.
     pub events: Vec<Event>,
 }
 
 impl Run {
     /// A run from its parts (for callers that time the stages themselves).
-    pub fn new(compartments: Compartments, folds: Folds, matches: Vec<Match>, events: Vec<Event>) -> Run {
-        Run { compartments, folds, matches, events }
+    pub fn new(compartments: Compartments, folds: Folds, matches: Vec<Match>, genes: Vec<Gene>, events: Vec<Event>) -> Run {
+        Run { compartments, folds, matches, genes, events }
     }
 }
 
-/// Reads the inputs, finds the organelles' repeats, searches, and forms events.
+/// Reads the inputs, finds the organelles' repeats and genes, searches, and
+/// forms events.
 pub fn scan(inputs: &Inputs, opts: &Options) -> Result<Run> {
     let compartments = Compartments::read(inputs, opts.threads)?;
     let folds = fold::find(&compartments, opts)?;
+    let (genes, _) = genes::call(&compartments, &inputs.genes, opts)?;
     let matches = search::find(&compartments, opts)?;
-    let events = event::events(&compartments, &folds, &matches, opts.gap);
-    Ok(Run { compartments, folds, matches, events })
+    let mut events = event::events(&compartments, &folds, &matches, opts.gap);
+    let (nuclear, _) = genes::call_nuclear(&compartments, &inputs.genes, &events, &matches, &genes, opts)?;
+    let mut genes = genes;
+    genes.splice(0..0, nuclear);
+    direction::assign(&compartments, &folds, &matches, &genes, &mut events, opts);
+    Ok(Run { compartments, folds, matches, genes, events })
 }

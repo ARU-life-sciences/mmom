@@ -14,6 +14,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::direction::{Carried, Direction};
 use crate::fold::{Folds, Place, places_len, shared};
 use crate::{Compartments, Match};
 
@@ -58,6 +59,10 @@ pub struct Event {
     pub columns: u64,
     /// The smallest e-value of a piece.
     pub evalue: f64,
+    /// The genes its pieces carry ([`direction::assign`](crate::direction::assign)).
+    pub genes: Vec<Carried>,
+    /// Which way it moved ([`direction::assign`](crate::direction::assign)).
+    pub direction: Direction,
 }
 
 impl Event {
@@ -195,6 +200,8 @@ pub fn events(comps: &Compartments, folds: &Folds, matches: &[Match], gap: u64) 
                 pieces,
                 alts,
                 copy_of: None,
+                genes: Vec::new(),
+                direction: Direction::default(),
             }
         })
         .collect();

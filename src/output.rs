@@ -12,14 +12,15 @@ use std::path::{Path, PathBuf};
 
 use mmio::Provenance;
 
+use crate::direction::Grade;
 use crate::event::{event_of, repeat_of, union_len};
 use crate::fold::{Folds, places_len};
-use crate::{Compartments, Error, Event, Match, Result, Run};
+use crate::{Compartments, Error, Event, Gene, Match, Result, Run};
 
 /// Writes every table of `run` into `dir` (created if missing):
-/// `compartments.tsv`, `repeats.tsv`, `hits.tsv`, `events.tsv`,
-/// `events.HOST.bed` for each host compartment with events, and
-/// `summary.tsv`. Returns the paths written.
+/// `compartments.tsv`, `repeats.tsv`, `genes.tsv` (when genes were called),
+/// `hits.tsv`, `events.tsv`, `events.HOST.bed` for each host compartment with
+/// events, `summary.tsv` and `classes.tsv`. Returns the paths written.
 pub fn write_all(run: &Run, dir: &Path, prov: &Provenance) -> Result<Vec<PathBuf>> {
     std::fs::create_dir_all(dir).map_err(|e| Error::Output { path: dir.into(), source: e })?;
     let mut written = Vec::new();
@@ -38,14 +39,18 @@ pub fn write_all(run: &Run, dir: &Path, prov: &Provenance) -> Result<Vec<PathBuf
     let c = &run.compartments;
     file("compartments.tsv", &|w| compartments(w, c))?;
     file("repeats.tsv", &|w| repeats(w, c, &run.folds))?;
+    if !run.genes.is_empty() {
+        file("genes.tsv", &|w| genes(w, c, &run.genes))?;
+    }
     file("hits.tsv", &|w| hits(w, c, &run.matches, &run.events))?;
-    file("events.tsv", &|w| events(w, c, &run.matches, &run.events))?;
+    file("events.tsv", &|w| events(w, c, &run.matches, &run.genes, &run.events))?;
     for host in 0..c.list.len() {
         if run.events.iter().any(|e| e.host == host) {
             file(&format!("events.{}.bed", c.list[host].name), &|w| bed(w, c, &run.events, host))?;
         }
     }
     file("summary.tsv", &|w| summary(w, c, &run.folds, &run.matches, &run.events))?;
+    file("classes.tsv", &|w| classes(w, c, &run.events))?;
     Ok(written)
 }
 
@@ -84,6 +89,37 @@ pub fn repeats(w: &mut dyn Write, c: &Compartments, folds: &Folds) -> std::io::R
             if r.reverse { '-' } else { '+' },
             r.identity,
             r.columns,
+        )?;
+    }
+    Ok(())
+}
+
+/// `genes.tsv`: one row per gene call: where (`end` modulo the length,
+/// `crosses_origin`), strand, the set whose model explains it best (`set`:
+/// the compartment's own, or another's for a copy of its gene), family, the
+/// model's length and the stretch of it covered (1-based), share of the
+/// model, bits and e-value.
+pub fn genes(w: &mut dyn Write, c: &Compartments, genes: &[Gene]) -> std::io::Result<()> {
+    writeln!(w, "compartment\tseq\tstart\tend\tcrosses_origin\tstrand\tset\tfamily\tmodel_len\thmm_from\thmm_to\tmodel_cover\tbits\tevalue")?;
+    for g in genes {
+        let (end, crosses) = wrapped_end(c, &g.place);
+        writeln!(
+            w,
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.3}\t{:.1}\t{:.2e}",
+            c.list[g.place.comp].name,
+            c.seq_name(g.place.comp, g.place.seq),
+            g.place.start,
+            end,
+            crosses,
+            if g.reverse { '-' } else { '+' },
+            c.list[g.set].name,
+            g.family,
+            g.model_len,
+            g.hmm_from,
+            g.hmm_to,
+            g.model_cover(),
+            g.bits,
+            g.evalue,
         )?;
     }
     Ok(())
@@ -146,20 +182,43 @@ fn place(c: &Compartments, m: &Match) -> String {
 /// the same pieces' places at other copies of organelle repeats (`hits.tsv`
 /// pairs them); `copy_of`, on an organelle host, the event at the first copy
 /// of the repeat this one lies in. `other_bp` and `extent` count each
-/// organelle repeat once.
-pub fn events(w: &mut dyn Write, c: &Compartments, matches: &[Match], evs: &[Event]) -> std::io::Result<()> {
+/// organelle repeat once. `other_genes` and `host_genes` are the gene
+/// families the pieces carry (`set:family`, the set that explains each best;
+/// `(beside)` for one of another set just beside them); `class` (NUMT, NUPT,
+/// MTPT, ...: [`crate::Direction::class`]), `donor`, `recipient`, `path`
+/// (`donor>...>recipient`, one per donor) and `grade` give the direction, and
+/// `evidence` each line's vote with the side it points to in brackets.
+pub fn events(w: &mut dyn Write, c: &Compartments, matches: &[Match], genes: &[Gene], evs: &[Event]) -> std::io::Result<()> {
     writeln!(
         w,
         "event\thost_comp\thost_seq\thost_start\thost_end\tspan\thost_bp\tother_comps\tother_bp\textent\tn_pieces\t\
-         identity\tevalue\tpieces\trepeat_places\tcopy_of"
+         identity\tevalue\tpieces\trepeat_places\tcopy_of\tother_genes\thost_genes\tclass\tdonor\trecipient\tpath\tgrade\tevidence"
     )?;
+    let names = |v: &[usize]| if v.is_empty() { "-".to_string() } else { v.iter().map(|&x| c.list[x].name.as_str()).collect::<Vec<_>>().join(",") };
     for e in evs {
         let others: Vec<&str> = e.others.iter().map(|&o| c.list[o].name.as_str()).collect();
         let pieces: Vec<String> = e.pieces.iter().map(|&i| place(c, &matches[i])).collect();
         let alts: Vec<String> = e.alts.iter().map(|&(j, _)| place(c, &matches[j])).collect();
+        let carried = |host_side: bool| {
+            let mut v: Vec<String> = e
+                .genes
+                .iter()
+                .filter(|g| g.host_side == host_side)
+                .map(|g| format!("{}:{}{}", c.list[genes[g.gene].set].name, genes[g.gene].family, if g.beside { "(beside)" } else { "" }))
+                .collect();
+            v.dedup();
+            if v.is_empty() { "-".to_string() } else { v.join(",") }
+        };
+        let d = &e.direction;
+        let paths: Vec<String> = d.paths.iter().map(|p| p.iter().map(|&x| c.list[x].name.as_str()).collect::<Vec<_>>().join(">")).collect();
+        let votes: Vec<String> = d
+            .votes
+            .iter()
+            .map(|v| format!("{} [{}]", v.detail, if v.host_donor { c.list[e.host].name.clone() } else { names(&e.others) }))
+            .collect();
         writeln!(
             w,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.4}\t{}\t{:.2}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.4}\t{}\t{:.2}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             e.id,
             c.list[e.host].name,
             c.seq_name(e.host, e.seq),
@@ -176,6 +235,53 @@ pub fn events(w: &mut dyn Write, c: &Compartments, matches: &[Match], evs: &[Eve
             pieces.join(";"),
             if alts.is_empty() { "-".to_string() } else { alts.join(";") },
             e.copy_of.map_or("-", |o| evs[o].id.as_str()),
+            carried(false),
+            carried(true),
+            d.class(c),
+            names(&d.donors),
+            d.recipient.map_or("-", |r| c.list[r].name.as_str()),
+            if paths.is_empty() { "-".to_string() } else { paths.join(",") },
+            d.grade.name(),
+            if votes.is_empty() { "-".to_string() } else { votes.join("; ") },
+        )?;
+    }
+    Ok(())
+}
+
+/// `classes.tsv`: per class of event ([`crate::Direction::class`]): events,
+/// of them weak, moderate and strong, host bases covered, and the median of
+/// the events' identities. Transfers come first, most events first; then
+/// `homology`, `conflicting` and `unresolved`.
+pub fn classes(w: &mut dyn Write, c: &Compartments, evs: &[Event]) -> std::io::Result<()> {
+    writeln!(w, "class\tevents\tweak\tmoderate\tstrong\thost_bp\tidentity_median")?;
+    let mut by: BTreeMap<String, Vec<&Event>> = BTreeMap::new();
+    for e in evs {
+        by.entry(e.direction.class(c)).or_default().push(e);
+    }
+    let last = |k: &str| match k {
+        "homology" => 1,
+        "conflicting" => 2,
+        "unresolved" => 3,
+        _ => 0,
+    };
+    let mut rows: Vec<(String, Vec<&Event>)> = by.into_iter().collect();
+    rows.sort_by(|(a, x), (b, y)| (last(a), std::cmp::Reverse(x.len()), a).cmp(&(last(b), std::cmp::Reverse(y.len()), b)));
+    for (class, es) in rows {
+        let grade = |g: Grade| es.iter().filter(|e| e.direction.grade == g).count();
+        let mut ids: Vec<f64> = es.iter().map(|e| e.identity()).collect();
+        ids.sort_by(f64::total_cmp);
+        let n = ids.len();
+        let median = if n % 2 == 1 { ids[n / 2] } else { (ids[n / 2 - 1] + ids[n / 2]) / 2.0 };
+        writeln!(
+            w,
+            "{}\t{}\t{}\t{}\t{}\t{}\t{:.2}",
+            class,
+            n,
+            grade(Grade::Weak),
+            grade(Grade::Moderate),
+            grade(Grade::Strong),
+            es.iter().map(|e| e.host_bp).sum::<u64>(),
+            median
         )?;
     }
     Ok(())
@@ -195,13 +301,16 @@ pub fn bed(w: &mut dyn Write, c: &Compartments, evs: &[Event], host: usize) -> s
 const BINS: [(&str, f64); 4] = [("id99", 99.0), ("id95_99", 95.0), ("id80_95", 80.0), ("id_below80", f64::NEG_INFINITY)];
 
 /// `summary.tsv`: per host and other compartment: events with pieces from the
-/// other; alignments that are pieces, and other bases they cover with the
+/// other, and of those how many have the other as a donor
+/// (`donor_other`), the host (`donor_host`), no direction (`unresolved`,
+/// `conflicting`), or are ancient homology between genes (`homology`);
+/// alignments that are pieces, and other bases they cover with the
 /// other's length (each organelle repeat once; alternative places at repeat
 /// copies left out); host bases covered, and host bases by the identity of
 /// the alignment covering them, alternative places included (a base under
 /// several counts in the highest bin).
 pub fn summary(w: &mut dyn Write, c: &Compartments, folds: &Folds, matches: &[Match], evs: &[Event]) -> std::io::Result<()> {
-    write!(w, "host_comp\tother_comp\tevents\talignments\thost_bp\tother_bp\tother_len")?;
+    write!(w, "host_comp\tother_comp\tevents\tdonor_other\tdonor_host\tunresolved\tconflicting\thomology\talignments\thost_bp\tother_bp\tother_len")?;
     for (name, _) in BINS {
         write!(w, "\thost_bp_{name}")?;
     }
@@ -214,7 +323,13 @@ pub fn summary(w: &mut dyn Write, c: &Compartments, folds: &Folds, matches: &[Ma
     }
     for ((h, o), all) in pairs {
         let ms: Vec<&Match> = all.iter().filter(|(_, piece)| *piece).map(|(m, _)| *m).collect();
-        let n_events = evs.iter().filter(|e| e.host == h && e.others.contains(&o)).count();
+        let pair: Vec<&Event> = evs.iter().filter(|e| e.host == h && e.others.contains(&o)).collect();
+        let count = |f: &dyn Fn(&Event) -> bool| pair.iter().filter(|e| f(e)).count();
+        let donor_other = count(&|e| e.direction.donors.contains(&o));
+        let donor_host = count(&|e| e.direction.donors.contains(&h));
+        let unresolved = count(&|e| e.direction.grade == Grade::Unresolved);
+        let conflicting = count(&|e| e.direction.grade == Grade::Conflicting);
+        let homology = count(&|e| e.direction.grade == Grade::Homology);
         let host = |f: &dyn Fn(&Match) -> bool| -> u64 {
             let mut by_seq: BTreeMap<usize, Vec<(u64, u64)>> = BTreeMap::new();
             for (m, _) in all.iter().filter(|(m, _)| f(m)) {
@@ -225,10 +340,15 @@ pub fn summary(w: &mut dyn Write, c: &Compartments, folds: &Folds, matches: &[Ma
         let other: Vec<_> = ms.iter().flat_map(|m| folds.fold_side(c, &m.a)).collect();
         write!(
             w,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             c.list[h].name,
             c.list[o].name,
-            n_events,
+            pair.len(),
+            donor_other,
+            donor_host,
+            unresolved,
+            conflicting,
+            homology,
             ms.len(),
             host(&|_| true),
             places_len(&other),

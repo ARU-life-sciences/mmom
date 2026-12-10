@@ -245,7 +245,7 @@ fn same_tables_at_any_thread_count() {
     let names: Vec<&str> = seen[0].iter().map(|(n, _)| n.as_str()).collect();
     assert_eq!(
         names,
-        ["compartments.tsv", "events.mito.bed", "events.nuclear.bed", "events.tsv", "hits.tsv", "repeats.tsv", "summary.tsv"]
+        ["classes.tsv", "compartments.tsv", "events.mito.bed", "events.nuclear.bed", "events.tsv", "hits.tsv", "repeats.tsv", "summary.tsv"]
     );
     assert_eq!(seen[0], seen[1], "tables differ between 1 and 4 threads");
 }

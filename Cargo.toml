@@ -17,6 +17,10 @@ exclude = ["bench/", "docs/", "data/", "test/", "test2/", "target/"]
 # path dependency until mmat 0.2.1 (on mmft 0.7) is on crates.io
 mmat = { path = "../mmat", version = "0.2", default-features = false }
 mmft = { version = "0.7", default-features = false, features = ["zstd"] }
+# path dependency until mmhm is on crates.io: nhmmscan for organelle genes
+mmhm = { path = "../mmhm", default-features = false }
+# mmhm's scans run on a rayon pool of mmom's thread count
+rayon = "1"
 mm-io = "0.1"
 thiserror = "2"
 # mmft reports input errors as anyhow errors; mmom keeps them as sources
@@ -45,4 +49,7 @@ debug = 1
 
 # the tests run whole scans: mmat optimised (overflow checks stay on)
 [profile.dev.package.mmat]
+opt-level = 3
+
+[profile.dev.package.mmhm]
 opt-level = 3
