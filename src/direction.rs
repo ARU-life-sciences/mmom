@@ -29,10 +29,15 @@
 //!   compartment is the donor. Only for compartments that keep their order
 //!   ([`Options::mosaic_in`]: plastids and animal mitochondria; plant
 //!   mitochondria rearrange, so nuclear DNA they took up and later split
-//!   looks the same). Places the copies line counts as a nuclear
-//!   repeat family (shared by [`Options::copies_min`] nuclear events) are no
+//!   looks the same). Places of a nuclear repeat family (an organelle
+//!   stretch shared by [`Options::copies_min`] nuclear events) are no
 //!   separate sources and are left out: a nuclear repeat whose parts lie at
-//!   several places in a plant mitochondrion is no mosaic.
+//!   several places in a mitochondrion is no mosaic, in a plant's or in an
+//!   animal's whose assembly holds nuclear DNA. They are counted in the
+//!   organelles the copies line reads, and in the others where the stretch
+//!   carries under [`Options::min_len`] bases of the organelle's own genes
+//!   (tRNAs aside), so is no organelle DNA: a NUMT the nucleus copied many
+//!   times keeps its mosaic.
 //! - **Copies.** On the nucleus, a stretch of an organelle shared by at least
 //!   [`Options::copies_min`] nuclear events and carrying none of the
 //!   organelle's genes: a nuclear repeat family, of which the organelle has
@@ -394,7 +399,7 @@ pub fn assign_full(
     }
     let gene: Vec<(Option<Vote>, Option<String>)> = events.iter().map(|e| gene_vote(comps, genes, e, opts)).collect();
     let homology: Vec<bool> = gene.iter().map(|g| g.1.is_some()).collect();
-    let (copies, shared) = copies(comps, folds, matches, events, opts);
+    let (copies, shared) = copies(comps, folds, matches, genes, events, opts);
     // events between organelles first: the nuclear events' junctions and routes rest on them
     for nuclear in [false, true] {
         let (junctions, held) = if nuclear {
@@ -666,11 +671,20 @@ pub fn copies_scope(comps: &Compartments, opts: &Options) -> Vec<usize> {
 /// share one of its pieces' stretches of an organelle in the copies line's
 /// scope, each covering at least half of it (on the folded organelle), and
 /// that organelle; `None` for other events. And per alignment, the most
-/// nuclear events sharing its stretch so (0 where not counted).
-fn copies(comps: &Compartments, folds: &Folds, matches: &[Match], events: &[Event], opts: &Options) -> (Vec<Option<(usize, usize)>>, Vec<usize>) {
+/// nuclear events sharing its stretch so (for the mosaic line, which leaves
+/// a repeat family's places out): in the copies line's organelles, and in
+/// the others where the stretch carries under [`Options::min_len`] bases of
+/// the organelle's own genes (tRNAs aside), so is no organelle DNA (nuclear DNA in an animal's
+/// mitochondrion), while a NUMT or NUPT the nucleus copied many times keeps
+/// its mosaic (shared by at most `copies_min` there, else 0 where not counted).
+fn copies(comps: &Compartments, folds: &Folds, matches: &[Match], genes: &[Gene], events: &[Event], opts: &Options) -> (Vec<Option<(usize, usize)>>, Vec<usize>) {
     let mut out: Vec<Option<(usize, usize)>> = vec![None; events.len()];
     let mut shared = vec![0usize; matches.len()];
-    for c in copies_scope(comps, opts) {
+    let scope = copies_scope(comps, opts);
+    for c in (0..comps.list.len()).filter(|&c| !comps.list[c].is_nuclear()) {
+        let in_scope = scope.contains(&c);
+        let own: Vec<&Gene> = genes.iter().filter(|g| g.place.comp == c && g.set == c && !g.is_trna()).collect();
+        let len_of = |s: usize| comps.seq_len(c, s);
         // (place on the folded organelle, event, alignment)
         let mut items: Vec<(Place, usize, usize)> = Vec::new();
         for (n, e) in events.iter().enumerate() {
@@ -678,24 +692,44 @@ fn copies(comps: &Compartments, folds: &Folds, matches: &[Match], events: &[Even
                 continue;
             }
             for &i in &e.pieces {
-                if matches[i].a.comp == c {
+                let a = &matches[i].a;
+                if a.comp == c && (in_scope || !own.iter().any(|g| g.place.seq == a.seq && overlap(&g.place, a, len_of(a.seq)) >= opts.min_len)) {
                     items.extend(folds.fold_side(comps, &matches[i].a).into_iter().map(|p| (p, n, i)));
                 }
             }
         }
         items.sort_by_key(|(p, n, i)| (*p, *n, *i));
         let longest = items.iter().map(|(p, _, _)| p.len()).max().unwrap_or(0);
+        // outside the copies line only the mosaic line asks, and only whether a place has
+        // `copies_min` sharers: counting all of them is quadratic where a nuclear repeat family
+        // lies over one stretch (100,000 events over nuclear DNA in an animal's mitochondrion)
+        let cap = if in_scope { usize::MAX } else { opts.copies_min.max(1) };
         for (p, n, i) in &items {
             let from = items.partition_point(|(q, _, _)| (q.seq, q.start) < (p.seq, p.start.saturating_sub(longest)));
             let to = items.partition_point(|(q, _, _)| (q.seq, q.start) < (p.seq, p.end));
             let mut sharing: BTreeSet<usize> = BTreeSet::new();
-            for (q, m, _) in &items[from..to] {
-                if 2 * p.overlap(q) >= p.len() {
-                    sharing.insert(*m);
+            if cap == usize::MAX {
+                for (q, m, _) in &items[from..to] {
+                    if 2 * p.overlap(q) >= p.len() {
+                        sharing.insert(*m);
+                    }
+                }
+            } else {
+                // a place covering half of `p` covers its middle, so starts at or before it; the
+                // nearest starts are the likeliest, so walk back from there
+                let mid = p.start + p.len() / 2;
+                let upto = items.partition_point(|(q, _, _)| (q.seq, q.start) <= (p.seq, mid));
+                for (q, m, _) in items[from..upto.max(from)].iter().rev() {
+                    if 2 * p.overlap(q) >= p.len() {
+                        sharing.insert(*m);
+                        if sharing.len() >= cap {
+                            break;
+                        }
+                    }
                 }
             }
             shared[*i] = shared[*i].max(sharing.len());
-            if out[*n].is_none_or(|(k, _)| sharing.len() > k) {
+            if in_scope && out[*n].is_none_or(|(k, _)| sharing.len() > k) {
                 out[*n] = Some((sharing.len(), c));
             }
         }
@@ -1347,6 +1381,40 @@ mod tests {
         let ev = run_with(&c, &loci(10), &[], &opts);
         assert!(ev.iter().all(|e| e.direction.class(&c) == "nuclear-in-mito"), "{:?}", ev[0].direction);
         assert!(ev.iter().all(|e| e.direction.votes.len() == 1));
+    }
+
+    #[test]
+    fn a_repeat_family_in_an_animal_mitochondrion_makes_no_mosaic() {
+        // found planting nuclear DNA in the red squirrel's mitochondrion: each copy of a nuclear repeat
+        // matching the planted stretch at two places read as a mosaic, a NUMT, by the tens of thousands
+        let nuc = Genome::from_seqs([("chr1", "A".repeat(200_000))]);
+        let mt = Genome::from_seqs([("mt", "A".repeat(17_000))]);
+        let c = Compartments::new(vec![
+            Compartment::new("nuclear", nuc, vec![false], vec![Source::Default]),
+            Compartment::new("mito", mt, vec![true], vec![Source::Header]),
+        ])
+        .unwrap();
+        let loci = |n: u64| -> Vec<Match> {
+            (0..n)
+                .flat_map(|k| [m(MT, (2000, 2500), NUC, (k * 10_000, k * 10_000 + 500), 85), m(MT, (5000, 5500), NUC, (k * 10_000 + 500, k * 10_000 + 1000), 85)])
+                .collect()
+        };
+        // no copies line in an animal; the mosaic line reads its mitochondrion by default
+        assert!(copies_scope(&c, &Options::default()).is_empty());
+        // nine loci: a mosaic of two places, a NUMT
+        let ev = run(&c, &loci(9), &[]);
+        assert!(ev.iter().all(|e| e.direction.class(&c) == "NUMT"), "{:?}", ev[0].direction);
+        // ten: a repeat family; nothing else speaks, so unresolved (a NUMT only as the probable way)
+        let ev = run(&c, &loci(10), &[]);
+        assert_eq!(ev.len(), 10);
+        assert!(ev.iter().all(|e| e.direction.votes.is_empty() && e.direction.class(&c) == "unresolved"), "{:?}", ev[0].direction);
+        assert!(ev.iter().all(|e| e.direction.probable.is_some()));
+        // but where the shared stretch carries the mitochondrion's own gene it is mitochondrial
+        // DNA: a NUMT the nucleus copied ten times (human's) keeps its mosaic, with its genes
+        let genes = [g(MT, (2100, 2400), MT, "COX1", 300.0), g(MT, (5100, 5400), MT, "ND1", 300.0)];
+        let ev = run(&c, &loci(10), &genes);
+        assert!(ev.iter().all(|e| e.direction.class(&c) == "NUMT"), "{:?}", ev[0].direction);
+        assert!(ev.iter().all(|e| lines(e) == [(Line::Genes, false), (Line::Mosaic, false)]), "{:?}", lines(&ev[0]));
     }
 
     #[test]

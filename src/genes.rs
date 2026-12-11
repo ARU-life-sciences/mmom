@@ -175,8 +175,28 @@ pub fn call_nuclear(
                 _ => merged.push((s, a, b)),
             }
         }
-        calls.extend(scan_regions(&pool, comps, nc, &nuclear, nc, path, &merged, opts)?);
+        let all = scan_raw(&pool, comps, nc, &nuclear, nc, path, &merged)?;
+        calls.extend(all.iter().filter(|g| g.evalue <= opts.gene_evalue).cloned());
         for set in families.iter().map(|f| f.0).collect::<BTreeSet<_>>() {
+            if set == nc {
+                // the nucleus's own families (its rRNA in an organelle): the scan with the whole
+                // set has their hits, and nhmmscan's E-values count the models scanned together,
+                // so with these alone they are smaller by that ratio. Scanning again took minutes
+                // where an organelle held a nuclear rDNA unit and the nucleus long rDNA arrays
+                let names: BTreeSet<&str> = families.iter().filter(|f| f.0 == nc).map(|f| f.1.as_str()).collect();
+                let chosen = nuclear.iter().filter(|h| names.contains(h.name.as_str())).count();
+                if chosen == 0 {
+                    continue;
+                }
+                let ratio = chosen as f64 / nuclear.len() as f64;
+                calls.extend(
+                    all.iter()
+                        .filter(|g| names.contains(g.family.as_str()))
+                        .map(|g| Gene { evalue: g.evalue * ratio, ..g.clone() })
+                        .filter(|g| g.evalue <= opts.gene_evalue),
+                );
+                continue;
+            }
             if let std::collections::btree_map::Entry::Vacant(v) = read.entry(set) {
                 let Some((_, p)) = sets.iter().find(|(n, _)| comps.find(&crate::compartment::canonical(n)) == Some(set)) else { continue };
                 v.insert((p, models(p)?));
@@ -205,7 +225,8 @@ fn pool(opts: &Options) -> Result<rayon::ThreadPool> {
 /// Scans stretches (sequence, start, end) of compartment `c` with `hmms`, the
 /// set of compartment `set`; an end past a circular sequence's length runs
 /// on over its origin. Calls that start past the length repeat one at the
-/// start and are dropped. Overlapping calls are all kept (see [`best`]).
+/// start and are dropped, as are those above [`Options::gene_evalue`].
+/// Overlapping calls are all kept (see [`best`]).
 #[allow(clippy::too_many_arguments)]
 fn scan_regions(
     pool: &rayon::ThreadPool,
@@ -217,6 +238,13 @@ fn scan_regions(
     regions: &[(usize, u64, u64)],
     opts: &Options,
 ) -> Result<Vec<Gene>> {
+    let mut calls = scan_raw(pool, comps, c, hmms, set, path, regions)?;
+    calls.retain(|g| g.evalue <= opts.gene_evalue);
+    Ok(calls)
+}
+
+/// [`scan_regions`] with every call nhmmscan reports, whatever its E-value.
+fn scan_raw(pool: &rayon::ThreadPool, comps: &Compartments, c: usize, hmms: &[mmhm::Hmm], set: usize, path: &Path, regions: &[(usize, u64, u64)]) -> Result<Vec<Gene>> {
     if hmms.is_empty() || regions.is_empty() {
         return Ok(Vec::new());
     }
@@ -248,7 +276,7 @@ fn scan_regions(
             let (x, y) = if reverse { (d.jali, d.iali) } else { (d.iali, d.jali) };
             let (start, end) = (a + x as u64 - 1, a + y as u64);
             let evalue = h.lnp.exp();
-            if start >= len || evalue > opts.gene_evalue {
+            if start >= len {
                 continue;
             }
             calls.push(Gene {

@@ -41,7 +41,10 @@ mitochondrion that lies in a second repeat copy is marked as a copy of the event
 ## Genes and direction
 
 Gene sets are DNA profile HMMs in HMMER's format, one per family: OatkDB's mitochondrial and
-plastid sets, and for the nucleus eukaryotic rRNA models built from Rfam. The sets compete: each
+plastid sets, and for the nucleus eukaryotic rRNA models built from Rfam and models of the nuclear
+genes for the mitochondrial ATP synthase's alpha and beta subunits, which are homologous to the
+organelles' atp1, atpA and atpB (built from Ensembl's orthologues: vertebrate or invertebrate, and
+for plants the beta alone, their alpha being the mitochondrion's atp1). The sets compete: each
 organelle is scanned with every set (the nuclear one too, so a nuclear rRNA gene in a plant
 mitochondrion is called nuclear), and the nuclear side of an event below 90% identity
 (`--homology-identity`) with the nuclear set and the organelle families it carries. Where calls
@@ -54,7 +57,10 @@ carried, winning at twice the other's score; a gene of the other end's set withi
 piece counts too. **Extent**: the pieces cover at least 20% of a compartment (`--extent-min`).
 **Mosaic**: the host locus is built from separate places in one other compartment; only for
 compartments that keep their gene order, the plastid and an animal's mitochondrion (plant
-mitochondria rearrange; `--mosaic-in`). **Copies**: at
+mitochondria rearrange; `--mosaic-in`). Places that 10 or more nuclear events share are a nuclear
+repeat family's and don't count: in the organelles the copies line reads, and elsewhere where the
+stretch carries under 100 bases of the organelle's own genes (nuclear DNA in an animal's
+mitochondrion), so a NUMT the nucleus copied many times keeps its mosaic. **Copies**: at
 least 10 nuclear events (`--copies-min`) share a gene-free stretch of the mitochondrion, so the
 nucleus gave it; by default only when the assembly has a plastid (plant mitochondria take up
 nuclear DNA; plastids almost never do, animal mitochondria don't; `--copies-in`). **Junction**: a nuclear copy spans the end of a plastid stretch in the mitochondrion, so its
@@ -184,7 +190,10 @@ k-mers' copies in the assembly, by compartment. Nothing is mapped.
 `--kmers` takes a FastK or mmkt table (`NAME.ktab`, its `NAME.hist` beside it); ToL keeps a HiFi
 k31 table for every species (`tol -k ID`). The nuclear depth over both haplotypes comes from the
 histogram's peaks: the highest, or the one at twice it when that is at least a quarter as high (a
-heterozygous genome's). `--reads` takes FASTA, FASTQ, SAM, BAM or CRAM, and counts only the k-mers
+heterozygous genome's). The histogram must hold at least half its k-mers above its error valley,
+and in a scan the peak must lie within twice the k-mers per assembled base; otherwise the scan takes
+the depth from sampled k-mers as below (`reads.tsv` says why) and `mmom graph` asks for `--depth`.
+`--reads` takes FASTA, FASTQ, SAM, BAM or CRAM, and counts only the k-mers
 needed (mmkt's `Counter::count_set`), k 31 unless `--reads-k`; with no histogram the depth comes
 from the counts of 200,000 single-copy nuclear k-mers, which peak in the same places. `--depth`
 gives it. An organelle's depth is the median count of its k-mers.
@@ -277,7 +286,7 @@ every join missing from the reads: the graph made it), `shared` (no k-mer of its
 from the main paths only in how it joins sequence they hold, across a repeat longer than k, which
 k-mers can't test). `mmom
 graph` does this for a graph alone, its assembled sequence and a k-mer table, with the nuclear
-depth from the table's histogram.
+depth from the table's histogram (or `--depth` where it has no clear peak).
 
 ## Outputs
 
@@ -345,7 +354,8 @@ T2T-CHM13 (3.1 Gb) mmom took 97 s on one core (1.5 GB). It found every NUMT of 1
 published catalogue (Tian et al. 2023; 149 of 149), 201 of the 236 of 300 to 1,000 bp and 90.6% of
 the catalogue's bases, with no event outside it, and its ends lie a median 1 base from the
 catalogue's. Shuffled organelles give nothing (six runs). Organelles from the other kingdom give
-deep homology of COX1 inside real NUMTs, and three false NUMTs from the nuclear ATP synthase genes.
+deep homology of COX1 inside real NUMTs, and three matches to the nuclear ATP synthase genes,
+which the nuclear set's models of those genes call homology.
 Planted transfers are found at 94 to 96% in two plants (Arabidopsis 380 of 404, carrot 387 of 403)
 and 89% in a mammal (322 of 360), and the gate (95% of planted copies of 300 bp or more at 85% or
 more found) passes in all three.

@@ -36,6 +36,7 @@ ath)
 squirrel)
   run sq_real "$Q" --db "$C"
   for s in 1 2 3; do run sq_shuf$s "$Q" --organelle mito=$O/sq_mito_shuf$s.fa --db "$C"; done
-  run sq_athorg "$Q" --organelle mito=$O/ath_mito.fa --organelle plastid=$O/ath_plastid.fa --db "$V" ;;
+  # the plant organelles' sets, and the nucleus's own (a vertebrate's ATP synthase genes)
+  run sq_athorg "$Q" --organelle mito=$O/ath_mito.fa --organelle plastid=$O/ath_plastid.fa --db "$V" --genes nuclear=$C/nuclear.hmm ;;
 *) echo "run.sh: ath or squirrel" >&2; exit 2 ;;
 esac

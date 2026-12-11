@@ -39,12 +39,14 @@ or a short unitig wholly inside its links' overlaps). k-mers can't test those; r
 them could (deferred with stage 3's spanning-read tier).
 
 The nuclear depth comes from each table's histogram, and for _Vandenboschia speciosa_ (a 10.5 Gb
-genome whose 66.6 G read 31-mers make about 6x) its peak, 176, is not the nucleus's: run again
-with `EXTRA="--depth 6"`, its four `nuclear_depth` pieces are `minor_organelle`
+genome whose 66.6 G read 31-mers make about 6x) its peak, 176, is not the nucleus's. mmom now
+stops there, as only 27% of the histogram's k-mers lie above its error valley, and asks for the
+depth: with `EXTRA="--depth 6"`, its four `nuclear_depth` pieces are `minor_organelle`
 (`results/Vandenboschia_speciosa.depth6.sidepaths.tsv`). The other species' depths agree within
 about a third with their read 31-mers over GoaT's genome size, except _Anacamptis pyramidalis_
 (19 against about 46) and _Thymus pulegioides_ (17 against about 79), whose pieces are all
-`shared`, so their verdicts don't depend on it.
+`shared`, so their verdicts don't depend on it (`mmom graph` has no genome size to check a
+peak against; `mmom scan` takes the assembly's).
 
 `depth_per_kmer`: oatk's `SC` tag is `KC / LN`, the k-mer count over the length, while a unitig
 has `LN - k + 1` k-mers (k = 1001 here). For a unitig not much longer than k, `SC` understates its

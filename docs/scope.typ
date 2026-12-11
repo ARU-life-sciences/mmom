@@ -535,7 +535,8 @@ such a link as assembled and marks it in `links.tsv`. Two graphs' contigs are no
 (_Gentianella campestris_, 394 linear contigs; _Euphorbia portlandica_, 99): 728 of their links
 join contig ends (open), and only 573 links in all 18 graphs are isoform joins. The nucleus's depth comes from the k-mer
 histogram, and for _Vandenboschia speciosa_, a 10.5 Gb fern read at about 6×, the histogram's peak
-(176) is not the nucleus's: with `--depth 6` its four nuclear pieces are minor organelle forms.
+(176) is not the nucleus's; mmom now refuses such a histogram (27% of its k-mers above the error
+valley) and asks for the depth, and with `--depth 6` its four nuclear pieces are minor organelle forms.
 
 #figure(
   {
@@ -615,8 +616,8 @@ Agreement with another tool is not accuracy, so the gates are set on truth.
 - *Negative controls* that must give nothing: a shuffled organelle, and an organelle from another
   genus. Made-up junctions must come back "unsupported", as all 250 did in the pilot (@tab-negctl).
   Done (`bench/controls`): shuffled organelles give nothing; organelles from the other kingdom give
-  deep COX1 homology and three false NUMTs from nuclear ATP synthase genes, which an rRNA-only
-  homology set cannot see.
+  deep COX1 homology and three matches to the nuclear ATP synthase genes, false NUMTs and NUPTs
+  until the nuclear sets gained models of those genes, which now call them homology.
 - *Byte-identical regression* once the outputs settle: a golden harness over the pilot genomes,
   and `cargo test` fixtures on a small genome with planted events, in CI with floors and ceilings.
 - *Benchmarks* per genome (CPU, wall, peak memory) on the pilot set, plus one of 4–5 Gb

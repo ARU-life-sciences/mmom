@@ -34,7 +34,8 @@ Results (`results/`, mmom 0.1.0 at 9391ffc, the tree merged as main 521b6a0):
 
 - **Time.** One core: 97 s wall (73.5 s user, 22.9 s system), peak 1.49 GB. Four cores: 44.5 s,
   peak 1.73 GB. All 10 tables are identical at one and four threads (`chm13_timing.tsv`).
-- **Events.** 371 nuclear events with the mitochondrion: 346 NUMT (17 strong, 64 moderate, 265 weak)
+- **Events.** 371 nuclear events with the mitochondrion: 346 NUMT (16 strong, 64 moderate, 266 weak; at c8dc817 17, 64 and 265, before the mosaic line left out
+  gene-free places that 10 or more nuclear events share)
   and 25 unresolved, each with `probable` NUMT. No event of any other class, and none outside the
   catalogue: every one overlaps a catalogue region (`chm13_extra.tsv` is empty).
 - **Recall.** mmom's events cover 572,051 of the catalogue's 631,156 bp (90.6%). By region

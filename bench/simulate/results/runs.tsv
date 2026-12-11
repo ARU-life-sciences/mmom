@@ -1,13 +1,13 @@
 genome	seed	gene_set	kinds	planted	found	events	alignments	simulate_s	scan_s	scan_peak_gb
-Arabidopsis_thaliana	1	viridiplantae	all 7, -n 20	135	130	1229	2487	2.60	115.96	1.40
-Arabidopsis_thaliana	2	viridiplantae	all 7, -n 20	134	127	1081	5598	4.29	137.06	1.48
-Arabidopsis_thaliana	3	viridiplantae	all 7, -n 20	135	123	1014	2089	4.46	145.23	1.43
-Daucus_carota	1	viridiplantae	all 7, -n 20	136	128	10648	22542	8.87	173.90	1.30
-Daucus_carota	2	viridiplantae	all 7, -n 20	134	131	20515	51097	9.73	253.09	1.16
-Daucus_carota	3	viridiplantae	all 7, -n 20	133	128	16270	70765	5.94	1568.83	1.28
-Sciurus_vulgaris	1	metazoa/Chordata	numt,mosaic-numt, -n 60	120	112	217	292	110.00	126.54	1.23
-Sciurus_vulgaris	2	metazoa/Chordata	numt,mosaic-numt, -n 60	120	105	212	281	51.42	74.24	1.23
-Sciurus_vulgaris	3	metazoa/Chordata	numt,mosaic-numt, -n 60	120	105	212	283	52.15	74.40	1.27
-Sciurus_vulgaris_with_nuclear_in_mito	1	metazoa/Chordata	all (3 for an animal), -n 40	85	74	78648	113287	39.97	175.26	1.51
-Sciurus_vulgaris_with_nuclear_in_mito	2	metazoa/Chordata	all (3 for an animal), -n 40	85	69	70439	174822	59.88	706.45	2.25
-Sciurus_vulgaris_with_nuclear_in_mito	3	metazoa/Chordata	all (3 for an animal), -n 40	85	73	114538	251402	66.11	593.30	1.72
+Arabidopsis_thaliana	1	viridiplantae	all 7, -n 20	135	130	1229	2487	1.45	109.61	1.51
+Arabidopsis_thaliana	2	viridiplantae	all 7, -n 20	134	127	1081	5598	2.01	154.22	1.56
+Arabidopsis_thaliana	3	viridiplantae	all 7, -n 20	135	123	1014	2089	1.60	124.22	1.58
+Daucus_carota	1	viridiplantae	all 7, -n 20	136	128	10648	22542	4.65	223.44	1.40
+Daucus_carota	2	viridiplantae	all 7, -n 20	134	131	20515	51097	3.28	218.45	1.28
+Daucus_carota	3	viridiplantae	all 7, -n 20	133	128	16270	70765	4.88	1305.33	1.49
+Sciurus_vulgaris	1	metazoa/Chordata	numt,mosaic-numt, -n 60	120	112	217	292	34.85	97.33	1.29
+Sciurus_vulgaris	2	metazoa/Chordata	numt,mosaic-numt, -n 60	120	105	212	281	26.42	74.57	1.30
+Sciurus_vulgaris	3	metazoa/Chordata	numt,mosaic-numt, -n 60	120	105	212	283	21.68	61.38	1.34
+Sciurus_vulgaris_with_nuclear_in_mito	1	metazoa/Chordata	all (3 for an animal), -n 40	85	74	78648	113287	44.40	286.28	1.59
+Sciurus_vulgaris_with_nuclear_in_mito	2	metazoa/Chordata	all (3 for an animal), -n 40	85	69	70439	174822	34.93	473.29	2.36
+Sciurus_vulgaris_with_nuclear_in_mito	3	metazoa/Chordata	all (3 for an animal), -n 40	85	73	114538	251402	30.28	434.68	1.81

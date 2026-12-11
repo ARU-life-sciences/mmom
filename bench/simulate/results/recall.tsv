@@ -17,21 +17,21 @@ Arabidopsis_thaliana	3	identity	80-85%	93	88	46	6	32	1	0	3	5	0.52
 Arabidopsis_thaliana	3	identity	85-90%	69	68	27	4	37	0	0	0	1	0.40
 Arabidopsis_thaliana	3	identity	90-95%	88	88	47	2	32	1	1	5	0	0.53
 Arabidopsis_thaliana	3	identity	>=95%	76	76	42	2	30	1	0	1	0	0.55
-Daucus_carota	3	all	all	403	387	193	32	110	5	2	45	16	0.50
+Daucus_carota	3	all	all	403	387	193	32	111	5	2	44	16	0.50
 Daucus_carota	3	kind	mito-in-plastid	43	40	8	0	15	2	0	15	3	0.20
 Daucus_carota	3	kind	mosaic-numt	60	58	20	15	21	0	0	2	2	0.34
 Daucus_carota	3	kind	mtpt	60	57	50	0	5	0	2	0	3	0.88
-Daucus_carota	3	kind	nuclear-in-mito	60	58	30	0	24	1	0	3	2	0.52
+Daucus_carota	3	kind	nuclear-in-mito	60	58	30	0	25	1	0	2	2	0.52
 Daucus_carota	3	kind	numt	60	56	13	5	32	0	0	6	4	0.23
 Daucus_carota	3	kind	numt+mtpt	60	60	36	12	6	2	0	4	0	0.60
 Daucus_carota	3	kind	nupt	60	58	36	0	7	0	0	15	2	0.62
 Daucus_carota	3	length	0-300 bp	85	71	17	2	34	1	1	16	14	0.24
 Daucus_carota	3	length	300-1000 bp	103	101	47	4	34	1	0	15	2	0.47
-Daucus_carota	3	length	1000-3000 bp	103	103	48	14	32	1	1	7	0	0.47
+Daucus_carota	3	length	1000-3000 bp	103	103	48	14	33	1	1	6	0	0.47
 Daucus_carota	3	length	3000-10000 bp	86	86	59	12	9	1	0	5	0	0.69
 Daucus_carota	3	length	>=10000 bp	26	26	22	0	1	1	0	2	0	0.85
 Daucus_carota	3	identity	0-80%	100	87	37	9	27	1	1	12	13	0.43
-Daucus_carota	3	identity	80-85%	81	78	36	6	29	1	0	6	3	0.46
+Daucus_carota	3	identity	80-85%	81	78	36	6	30	1	0	5	3	0.46
 Daucus_carota	3	identity	85-90%	80	80	44	7	21	1	1	6	0	0.55
 Daucus_carota	3	identity	90-95%	61	61	32	4	16	0	0	9	0	0.52
 Daucus_carota	3	identity	>=95%	81	81	44	6	17	2	0	12	0	0.54
@@ -48,11 +48,11 @@ Sciurus_vulgaris	3	identity	80-85%	60	52	49	0	3	0	0	0	8	0.94
 Sciurus_vulgaris	3	identity	85-90%	67	63	61	0	2	0	0	0	4	0.97
 Sciurus_vulgaris	3	identity	90-95%	70	68	68	0	0	0	0	0	2	1.00
 Sciurus_vulgaris	3	identity	>=95%	88	88	87	0	1	0	0	0	0	0.99
-Sciurus_vulgaris_with_nuclear_in_mito	3	all	all	255	216	188	0	23	0	0	5	39	0.87
+Sciurus_vulgaris_with_nuclear_in_mito	3	all	all	255	216	187	0	24	0	0	5	39	0.87
 Sciurus_vulgaris_with_nuclear_in_mito	3	kind	mosaic-numt	120	89	86	0	3	0	0	0	31	0.97
 Sciurus_vulgaris_with_nuclear_in_mito	3	kind	nuclear-in-mito	15	15	0	0	10	0	0	5	0	0.00
-Sciurus_vulgaris_with_nuclear_in_mito	3	kind	numt	120	112	102	0	10	0	0	0	8	0.91
-Sciurus_vulgaris_with_nuclear_in_mito	3	length	0-300 bp	105	72	59	0	13	0	0	0	33	0.82
+Sciurus_vulgaris_with_nuclear_in_mito	3	kind	numt	120	112	101	0	11	0	0	0	8	0.90
+Sciurus_vulgaris_with_nuclear_in_mito	3	length	0-300 bp	105	72	58	0	14	0	0	0	33	0.81
 Sciurus_vulgaris_with_nuclear_in_mito	3	length	300-1000 bp	87	81	77	0	4	0	0	0	6	0.95
 Sciurus_vulgaris_with_nuclear_in_mito	3	length	1000-3000 bp	50	50	47	0	3	0	0	0	0	0.94
 Sciurus_vulgaris_with_nuclear_in_mito	3	length	3000-10000 bp	9	9	5	0	3	0	0	1	0	0.56
@@ -60,5 +60,5 @@ Sciurus_vulgaris_with_nuclear_in_mito	3	length	>=10000 bp	4	4	0	0	0	0	0	4	0	0.00
 Sciurus_vulgaris_with_nuclear_in_mito	3	identity	0-80%	55	32	29	0	0	0	0	3	23	0.91
 Sciurus_vulgaris_with_nuclear_in_mito	3	identity	80-85%	61	52	43	0	8	0	0	1	9	0.83
 Sciurus_vulgaris_with_nuclear_in_mito	3	identity	85-90%	51	46	39	0	6	0	0	1	5	0.85
-Sciurus_vulgaris_with_nuclear_in_mito	3	identity	90-95%	42	40	35	0	5	0	0	0	2	0.88
+Sciurus_vulgaris_with_nuclear_in_mito	3	identity	90-95%	42	40	34	0	6	0	0	0	2	0.85
 Sciurus_vulgaris_with_nuclear_in_mito	3	identity	>=95%	46	46	42	0	4	0	0	0	0	0.91

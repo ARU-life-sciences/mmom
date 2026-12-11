@@ -33,7 +33,10 @@ false events.
 
 ## Results (2026-12-11)
 
-mmom 0.1.0 at 9391ffc (the tree merged as main 521b6a0), three seeds per genome, one core each.
+mmom 0.1.0 after dc308b6, with the mosaic line's family rule for every organelle and the nuclear
+sets' ATP synthase models, three seeds per genome, one core each. (The first run, at 9391ffc,
+differed in two calls: a carrot nuclear-in-mito copy called wrong is now unresolved, and a squirrel
+NUMT of under 300 bp called right is now unresolved.)
 The genomes were *Arabidopsis thaliana* (ddAraThal4.1) and carrot (drDauCaro2.hap1.1), both with
 the Viridiplantae set and all seven kinds at `-n 20`, and the red squirrel (*Sciurus vulgaris*,
 mSciVul1.2, 2.9 Gb) with the Chordata set:
@@ -52,7 +55,7 @@ kind, length bin and identity bin, and `results/runs.tsv` each run's counts, eve
 | Genome | Planted | Found | Right | Route | No direction | Wrong | Gate (>= 300 bp, >= 85%) |
 |---|---|---|---|---|---|---|---|
 | Arabidopsis | 404 | 380 (94%) | 193 | 17 | 161 | 9 | 181/181 |
-| Carrot | 403 | 387 (96%) | 193 | 32 | 117 | 45 | 177/177 |
+| Carrot | 403 | 387 (96%) | 193 | 32 | 118 | 44 | 177/177 |
 | Red squirrel, NUMTs and mosaic NUMTs | 360 | 322 (89%) | 316 | 0 | 6 | 0 | 172/173 |
 
 Arabidopsis's seed 1 gives 130 of 135 found, as at stage 2 (130/135); carrot's gives 128 of 136,
@@ -67,7 +70,7 @@ as before (128/136).
   none wrong.
 - **Direction in the plants** is given (right or route) for 55% of the found transfers in
   Arabidopsis and 58% in carrot. The wrong
-  calls are 2.4% of the found in Arabidopsis and 11.6% in carrot. 30 of carrot's 45 are graded
+  calls are 2.4% of the found in Arabidopsis and 11.4% in carrot. 29 of carrot's 44 are graded
   weak and 15 moderate. In carrot they are mostly two kinds:
   - 15 of 43 mito-in-plastid copies are called MTPT. Their donor stretches lie in a mitochondrion
     full of plastid DNA, so the copy carries plastid genes and plastid order (the genes and
@@ -79,22 +82,25 @@ as before (128/136).
   transfers. So part of this is the truth set asking for one step where the sequence has made
   two, and the wrong calls are not all mmom's.
 - **Nuclear DNA in an animal's mitochondrion** (`Sciurus_vulgaris_with_nuclear_in_mito`, all three
-  animal kinds) breaks the run. Planted nuclear stretches of up to 17.4 kb carry nuclear repeats
-  into the 16.5 kb mitogenome, and their copies across the nucleus make 70,439-114,538 events
-  (102 in the real squirrel). Of these, 16,287-34,503 are called NUMT, nearly all on the mosaic
-  line: a repeat copy matching several places in the planted stretch reads as "pieces from
-  several places in mito". In animals the copies line, which calls such families nuclear-in-mito
-  in plants, is off by design. Animal mitochondria don't take up nuclear DNA, so the kind is left
-  out of the animal runs above. But a mitogenome assembled with a nuclear repeat in it would do
-  the same, and so would a misjoined mitochondrial contig. It is shown in `recall.tsv` and
-  `runs.tsv`; its planted recall is 216/255 and the gate passes, but the false events are
-  uncounted.
-- **Time.** Scans took 116-145 s for Arabidopsis, 174-253 s for carrot and 74-127 s for the squirrel
-  (NUMTs only), at peaks of 1.2-1.5 GB. Carrot's seed 3 took 1,569 s. Its planted P1, a 10.4 kb
-  nuclear-in-mito copy of a scaffold holding the nuclear rDNA unit, puts every rDNA array into
-  events (285 nuclear events with 3,340 nuclear rRNA calls). Scanning those with the nuclear rRNA
-  models took 1,302 s, 89% of it in mmhm's Forward, Backward and domain definition (perf). The
-  squirrel runs with nuclear-in-mito spent 150-675 s in the search, on 113,287-251,402 alignments.
+  animal kinds). Planted nuclear stretches of up to 17.4 kb carry nuclear repeats into the 16.5 kb
+  mitogenome, and their copies across the nucleus make 70,439-114,538 events (102 in the real
+  squirrel). At 9391ffc 16,287-34,503 of them were called NUMT, nearly all on the mosaic line: a
+  repeat copy matching several places in the planted stretch read as "pieces from several places
+  in mito". The mosaic line now leaves out places that 10 or more nuclear events share in every
+  organelle, not only where the copies line looks (in animals it is off by design), when they
+  carry under 100 bases of the organelle's genes; 157-162 events are called NUMT and the rest are
+  unresolved. Animal mitochondria don't take up nuclear DNA, so the kind is left out of the animal
+  runs above, but a mitogenome assembled with a nuclear repeat in it, or a misjoined
+  mitochondrial contig, looks the same. Its planted recall is 216/255 and the gate passes.
+- **Time.** Scans took 110-154 s for Arabidopsis, 218-223 s for carrot and 61-97 s for the squirrel
+  (NUMTs only), at peaks of 1.3-1.6 GB. Carrot's seed 3 took 1,305 s (1,569 s at 9391ffc). Its
+  planted P1, a 10.4 kb nuclear-in-mito copy of a scaffold holding the nuclear rDNA unit, puts
+  every rDNA array into events (4,338 gene calls on their nuclear side, 3,349 from the nuclear set), and
+  the nuclear set's scan of those events' host stretches (17.3 Mb) is most of the time. mmom used
+  to scan them a second time with the rRNA models alone, for the nucleus's own families carried
+  into the mitochondrion; it now takes those calls from the first scan, which on one node at four
+  threads took the run from 738 s to 554 s (541 s to 339 s with the rRNA-only nuclear set). The
+  squirrel runs with nuclear-in-mito took 286-473 s, on 113,287-251,402 alignments.
 
 `score.py`'s length bins were labelled as open-ended (`>=0 bp` for 0-300 bp); they now read
 `0-300 bp` ... `>=10000 bp`, in order. Counts are unchanged.
