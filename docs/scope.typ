@@ -290,9 +290,10 @@ and what has to be built.
       [—],
       [Rules giving donor, recipient, path and grade, each with named reasons (@direction).],
       [Chains],
-      [gfatk (isoforms of the organelle graph)],
-      [The junction test: a plastid-derived nuclear insert passed through the mitochondrion only if
-        it carries a plastid–mitochondrion junction found in the mitogenome or one of its isoforms.],
+      [gfatk 0.9 (crates.io): the organelle graph read, its segments placed on the assembled sequence],
+      [Done in stage 4 (@chains): the junction test also at the isoform joins of the graph; the
+        joins inside an event of mitochondrial and plastid DNA read against the reads; each
+        low-depth side path given a verdict from its own k-mers and its joins.],
       [Read evidence],
       [mmkt 0.2 `Table` (`count_many`), `Histogram`, `Counter::count_set` (reads from FASTA, FASTQ,
         SAM, BAM or CRAM); mmat `place` for recruited reads],
@@ -364,7 +365,8 @@ Each event gets a donor, a recipient and a grade, with the reasons written out:
   transfer. Plant mitogenomes rearrange, so their mosaics weigh less.
 - *Graph context.* In an oatk graph, a segment matching the nucleus on a low-depth side path is
   more likely a nuclear copy taken into the assembly than a real organelle region. This bears on
-  the 18 side-path mito graphs in plant_organellar_database.
+  the 18 side-path mito graphs in plant_organellar_database. Stage 4 (@chains) tests the side
+  paths against the reads rather than voting with them.
 - *Across species* (`mmom compare`, later): the insertion present in some relatives and the empty site
   in others, on a dated tree. In birds, NUMT presence and absence had a consistency index of 0.999.
 
@@ -461,7 +463,7 @@ In 15 of the other 24, the direction stage named the donor as the recipient (13 
 called MTPT, 2 nuclear-in-mito called NUMT), so the side tested was the donor's native sequence:
 a gap in the direction, not in the reads. The other 9 copies landed within 2 kb of a real NUMT or
 NUPT and joined its event, and only an event's outer ends are tested on the host; testing the
-joins inside an event belongs with the chains of stage 4, which need them. In Rhinanthus a planted
+joins inside an event belongs with the chains of stage 4, which need them (@chains). In Rhinanthus a planted
 copy of a high-copy nuclear repeat put into the mitogenome made 82,012 events, and the read step
 tested their 473,890 junctions in 297 s.
 
@@ -472,12 +474,110 @@ table, counting the needed k-mers from Arabidopsis's 10.3 GB HiFi BAM took 139 s
 gave the same count at every junction (the median ratio to the table's is 1.000), a depth of 79
 against the histogram's 78, and the same call at 1,826 of 1,830 junctions.
 
+== Chains and graphs <chains>
+
+A plant mitogenome recombines across its repeats, so the sequence an assembler writes out is one
+of several forms, and the join a nuclear insert carries may belong to another. `--graph
+mito=FILE.gfa` reads the organelle's assembly graph through gfatk 0.9 (from crates.io) and places
+every segment exactly on the assembled sequence, on either strand and across a circle's origin.
+A link is then assembled (its segments follow one another there), an isoform join (both are
+placed, never so), open (from the end of a linear contig to the start of one, a join the contigs
+leave open) or unplaced. The junction line of the direction stage reads isoform and open joins as
+it reads the assembled sequence: two mitochondrial pieces one after the other on the host, whose
+ends meet such a join and with a plastid stretch of the mitochondrion reaching it, make the
+insert NUMT+MTPT, the plastid routed through the mitochondrion. Without `--graph` nothing changes:
+on Arabidopsis with its gene sets every output is byte-identical to stage 1's frozen binary (11
+files) and, with the k-mer table, to stage 3's (13 files).
+
+Inside an event of mitochondrial and plastid DNA, each place where a plastid stretch meets
+mitochondrial DNA is a join of its own (`chains.tsv`, with `--graph` or `--chains`). If the chain
+plastid → mitochondrion → nucleus moved as one insert, the mitochondrion holds that join: one of
+its alignments runs across it (assembled), an isoform of the graph puts the two mitochondrial
+pieces together (isoform), or nothing assembled does (unassembled). With reads, the k-mers across
+the join on the nucleus must be there (else unsupported), and those across the mitochondrion's
+would-be join, put where the host agrees best with both pieces, are counted too. Above the
+nucleus's share they show an organelle molecule that the assembly and graph lack
+(organelle_reads); at the nucleus's depth they are the nuclear join itself (nuclear_level); and
+missing, the two pieces lie side by side in the nucleus with no mitochondrial join behind them
+(absent). The reads give no direction vote. In Arabidopsis the 641 kb NUMT on chromosome 2 holds
+40 such joins, every one assembled in the mitogenome and crossed by the reads: it carried the
+mitochondrion's own MTPTs in with it. Two more events have plastid DNA with no mitochondrial DNA on
+its other side (no_mtpt). `--chains` changes no other table.
+
+`mmom simulate --kinds numt+mtpt-isoform` copies a planted MTPT without the mitochondrial DNA
+around it, followed by a mitochondrial stretch from elsewhere, so that the join it carries is a
+recombination isoform's; it writes the mitochondrion's graph with that isoform's links. In the
+test (two 250 kb chromosomes, an 80 kb mitochondrion, a 50 kb plastid, five chains), all five
+are NUMT+MTPT with the graph, their junction vote naming the isoform and their `chains.tsv` row the
+graph's exact places; without the graph none is. With `--chains` and reads of the isoforms at
+half the organelle's depth, all five joins are unassembled, within five bases of the planted join,
+and called organelle_reads; with no isoform reads they come back absent or nuclear_level.
+
+In a graph, segments below 0.2 of its depth are low, and a connected low piece of at most 30 kb
+linked to the rest is a side path, as plant_organellar_database's `qc_basic_stats` defines them;
+it flagged 18 oatk mitochondrial graphs for them. `mmom graph` gives each piece a verdict from the
+reads' 31-mers, with no nuclear assembly needed (@tab-sidepaths). It counts the piece's own
+k-mers (those in no segment at the graph's depth) and those crossing each of its joins to the
+rest of the graph. Of 491 pieces (488 side paths, 967,579 bp), 154 are organelle DNA read above
+the nucleus's depth (313,260 bp): 86 at half the organelle's depth or more, 68 below it, minor
+forms. 36 are read at the nucleus's depth (142,391 bp), the nuclear copies the flag looks for: 23
+in _Eriophorum latifolium_, 6 in _Selaginella selaginoides_, 4 in _Vandenboschia speciosa_, 2 in
+_Azolla filiculoides_ and 1 in _Juncus conglomeratus_. One is plastid DNA, and no piece is missing
+from the reads. The other 300 (505,493 bp) have no 31-mer of their own. Each is two or three
+stretches of the graph's main paths joined across a repeat they share (median 328 bp, 10–90%
+45–1,014 bp): a recombination path that k-mers cannot test, which spanning reads could.
+
+Two things in the graphs bear on the flag itself. oatk's `SC` depth is `KC/LN`, while a segment
+has `LN − k + 1` k-mers (k = 1001), so it understates a 1.5 kb segment's depth threefold: measured
+per k-mer, 316 of the 491 pieces are not low at all. And in six of the graphs the resolved contigs
+hold every link's overlap twice (648 links), as gfatk's resolve did before 2026-11-18; mmom reads
+such a link as assembled and marks it in `links.tsv`. Two graphs' contigs are not one circle
+(_Gentianella campestris_, 394 linear contigs; _Euphorbia portlandica_, 99): 728 of their links
+join contig ends (open), and only 573 links in all 18 graphs are isoform joins. The nucleus's depth comes from the k-mer
+histogram, and for _Vandenboschia speciosa_, a 10.5 Gb fern read at about 6×, the histogram's peak
+(176) is not the nucleus's: with `--depth 6` its four nuclear pieces are minor organelle forms.
+
+#figure(
+  {
+    set text(7.5pt)
+    let rows = csv("../bench/chains/results/verdicts.tsv", delimiter: "\t")
+    let h = rows.at(0)
+    let col(r, n) = r.at(h.position(x => x == n))
+    let num(r, n) = int(col(r, n))
+    let body = rows.slice(1)
+    let cols = ("pieces", "bp", "organelle", "minor_organelle", "nuclear_depth", "plastid_copy", "shared")
+    let cell(r, c) = if c == "bp" { num-fmt(num(r, c), digits: 0) } else { col(r, c) }
+    let total(c) = body.map(r => num(r, c)).sum()
+    table(
+      columns: (auto,) + range(cols.len() + 3).map(_ => auto),
+      align: (x, y) => if x == 0 { left } else { right },
+      stroke: 0.4pt + luma(200),
+      table.header([*Graph*], [*Pieces*], [*bp*], [*Organelle*], [*Minor*], [*Nuclear*], [*Plastid*],
+        [*Shared*], [*Low per k-mer*], [*Organelle depth*], [*Nuclear depth*]),
+      ..body.map(r => (emph(col(r, "species").replace("_", " ")), ..cols.map(c => cell(r, c)),
+        col(r, "low_if_kmers"), num-fmt(float(col(r, "reads_organelle")), digits: 0), col(r, "reads_nuclear"))).flatten(),
+      [*All*], ..cols.map(c => if c == "bp" { num-fmt(total(c), digits: 0) } else { str(total(c)) }),
+      str(total("low_if_kmers")), [], [],
+    )
+  },
+  caption: [Side paths of the 18 flagged oatk mitochondrial graphs, by `mmom graph` with each
+    species' HiFi 31-mer table (`bench/chains/`). Pieces: low pieces at the project's own graph
+    depth. Organelle and minor: own k-mers at half the organelle's read depth or more, and between
+    1.5 times the nucleus's and that. Nuclear: at the nucleus's depth. Shared: no k-mer of its own.
+    Low per k-mer: pieces still below 0.2 of the graph's depth with oatk's `KC` divided by the
+    k-mers rather than the bases. The depths are the median read counts of the main segments'
+    31-mers and the histogram's nuclear peak (wrong for _Vandenboschia_, see the text).],
+) <tab-sidepaths>
+
 == Interfaces
 
 ```
 mmom scan  GENOME.fa.gz [--organelle mito=MT.fa|MT.gfa] [--organelle plastid=PT.fa]
-           [--kmers TABLE.ktab | --reads hifi.bam ...] [-t N] -o OUT/
+           [--kmers TABLE.ktab | --reads hifi.bam ...] [--graph mito=MT.gfa] [--chains]
+           [-t N] -o OUT/
 mmom reads OUT/ --kmers TABLE.ktab | --reads hifi.bam ... [-o NEW/]
+mmom graph MT.gfa --assembled MT.fa --kmers TABLE.ktab [--plastid PT.fa] [--nuclear GENOME.fa.gz]
+           [--graph-depth D] -o OUT/
 mmom compare --tree species.nwk  RUN1/ RUN2/ ...        (later)
 mmom simulate GENOME.fa.gz -n N --identity 75-100 --reads 30 -o SIM/
 mmom check   GENOME.fa.gz ...                            (inputs, compartments found, table k)
@@ -543,7 +643,8 @@ Agreement with another tool is not accuracy, so the gates are set on truth.
       [Done but for spanning reads (@reads): planted events missing from the reads come back
         unsupported, zygosity matches the simulation.],
       [4], [Chains and graphs: the junction test, gfatk isoforms, side-path flags.],
-      [Planted chains found; the 18 side-path graphs get a verdict.],
+      [Done (@chains): planted isoform chains found and directed; the 18 graphs' 491 side pieces
+        get a verdict. Spanning reads, for the 300 pieces k-mers cannot test, wait with stage 3's.],
       [5], [Scale and release: 731 plants and 2,000+ animals as LSF arrays; crates.io, GitHub, bioconda.],
       [Every genome done; per-genome CPU within the target.],
       [6], [`mmom compare`: presence and absence across relatives; dating on the tree.],

@@ -45,7 +45,14 @@
 //!   a plastid stretch in the mitochondrion (an event of the mitochondrion
 //!   with the plastid) by at least [`Options::min_len`]/2 bases each side: it
 //!   carries the plastid-mitochondrion junction, so its plastid DNA came
-//!   through the mitochondrion, and the organelles are its donors.
+//!   through the mitochondrion, and the organelles are its donors. With the
+//!   mitochondrion's assembly graph ([`crate::graph`]), the junction may also
+//!   be one of an isoform the assembled sequence lacks: two mitochondrial
+//!   pieces one after the other on the host (within [`Options::min_len`]),
+//!   the first arriving where an isoform join leaves the assembled sequence
+//!   and the second going on where it goes on (each within
+//!   [`Options::min_len`]), with a plastid stretch of the mitochondrion
+//!   reaching that join from one side ([`assign_full`]).
 //!
 //! The grade counts the lines that agree: none is unresolved, one weak, two
 //! moderate, three or more strong; lines that disagree make it conflicting,
@@ -354,6 +361,22 @@ pub fn assign(comps: &Compartments, folds: &Folds, matches: &[Match], genes: &[G
 /// events share, where the copies line speaks: each nuclear copy's site
 /// dates that copy, not the transfer.
 pub fn assign_with(comps: &Compartments, folds: &Folds, matches: &[Match], genes: &[Gene], events: &mut [Event], extra: &[Vec<Vote>], opts: &Options) {
+    assign_full(comps, folds, matches, genes, events, extra, &[], opts);
+}
+
+/// [`assign_with`], with the isoform joins of the organelles' assembly graphs
+/// ([`crate::graph::Graph::joins`]) for the junction line.
+#[allow(clippy::too_many_arguments)]
+pub fn assign_full(
+    comps: &Compartments,
+    folds: &Folds,
+    matches: &[Match],
+    genes: &[Gene],
+    events: &mut [Event],
+    extra: &[Vec<Vote>],
+    isoforms: &[crate::graph::Join],
+    opts: &Options,
+) {
     for e in events.iter_mut() {
         e.genes = carried(comps, matches, genes, e, opts);
     }
@@ -375,7 +398,7 @@ pub fn assign_with(comps: &Compartments, folds: &Folds, matches: &[Match], genes
     // events between organelles first: the nuclear events' junctions and routes rest on them
     for nuclear in [false, true] {
         let (junctions, held) = if nuclear {
-            (junctions(comps, matches, events, &homology, opts), held(comps, matches, events))
+            (junctions(comps, matches, events, &homology, isoforms, opts), held(comps, matches, events))
         } else {
             (vec![None; events.len()], Vec::new())
         };
@@ -389,7 +412,7 @@ pub fn assign_with(comps: &Compartments, folds: &Folds, matches: &[Match], genes
                 votes.extend(extent_vote(comps, folds, e, opts));
                 votes.extend(mosaic_vote(comps, matches, e, &shared, opts));
                 votes.extend(copies_vote(comps, genes, e, copies[n], opts));
-                if let Some((_, detail)) = &junctions[n] {
+                if let Some((_, detail, _)) = &junctions[n] {
                     votes.push(Vote { line: Line::Junction, host_donor: false, detail: detail.clone() });
                 }
                 if copies[n].is_none_or(|(k, _)| k < opts.copies_min) {
@@ -401,7 +424,7 @@ pub fn assign_with(comps: &Compartments, folds: &Folds, matches: &[Match], genes
                         votes: vec![Vote { line: Line::Genes, host_donor: false, detail: detail.clone() }],
                         ..Direction::default()
                     },
-                    None => decide(comps, matches, e, votes, junctions[n].as_ref().map(|j| j.0), copies[n].map(|c| c.1), &held, opts),
+                    None => decide(comps, matches, e, votes, junctions[n].as_ref().map(|j| (j.0, j.2)), copies[n].map(|c| c.1), &held, opts),
                 };
                 (n, d)
             })
@@ -689,20 +712,32 @@ fn copies_vote(comps: &Compartments, genes: &[Gene], e: &Event, copies: Option<(
 }
 
 /// Per event: the plastid-mitochondrion junction a nuclear event carries, as
-/// (the mitochondrion's index, what it is), if any. Events of the
-/// mitochondrion with the plastid that are `homology`, or that the
-/// mitochondrion gave, have no junctions.
-fn junctions(comps: &Compartments, matches: &[Match], events: &[Event], homology: &[bool], opts: &Options) -> Vec<Option<(usize, String)>> {
+/// (the mitochondrion's index, what it is, whether it is an isoform's), if
+/// any: on the assembled sequence, else at one of `isoforms` (see the module
+/// notes). Events of the mitochondrion with the plastid that are `homology`,
+/// or that the mitochondrion gave, have no junctions.
+fn junctions(
+    comps: &Compartments,
+    matches: &[Match],
+    events: &[Event],
+    homology: &[bool],
+    isoforms: &[crate::graph::Join],
+    opts: &Options,
+) -> Vec<Option<(usize, String, bool)>> {
     let mut out = vec![None; events.len()];
     let (Some(mt), Some(pt)) = (comps.find("mito"), comps.find("plastid")) else { return out };
     // the ends of the plastid stretches in the mitochondrion: (seq, position, event)
     let mut ends: Vec<(usize, u64, usize)> = Vec::new();
+    // the stretches themselves: (seq, start, end, event)
+    let mut stretches: Vec<(usize, u64, u64, usize)> = Vec::new();
     for (n, e) in events.iter().enumerate() {
         if e.host == mt && e.others.contains(&pt) && !homology[n] && !e.direction.donors.contains(&mt) {
             ends.push((e.seq, e.start, n));
             ends.push((e.seq, e.end, n));
+            stretches.push((e.seq, e.start, e.end, n));
         }
     }
+    let isoforms: Vec<crate::graph::Join> = isoforms.iter().filter(|j| j.comp == mt).flat_map(|j| [j.clone(), j.reversed()]).collect();
     let flank = (opts.min_len / 2).max(1);
     for (n, e) in events.iter().enumerate() {
         if !comps.list[e.host].is_nuclear() || !e.others.contains(&pt) || !e.others.contains(&mt) {
@@ -721,30 +756,110 @@ fn junctions(comps: &Compartments, matches: &[Match], events: &[Event], homology
                 // the end, inside the piece with `flank` bases each side (over the origin too)
                 for (s, x) in a.pieces(len) {
                     if pos >= s + flank && pos + flank <= x {
-                        out[n] = Some((mt, format!("junction {}:{}:{} of {}", comps.list[mt].name, comps.seq_name(mt, seq), pos, events[t].id)));
+                        out[n] = Some((mt, format!("junction {}:{}:{} of {}", comps.list[mt].name, comps.seq_name(mt, seq), pos, events[t].id), false));
                         break 'pieces;
                     }
                 }
             }
         }
+        if out[n].is_none() && !isoforms.is_empty() {
+            out[n] = isoform_junction(comps, matches, e, mt, &stretches, &isoforms, events, opts).map(|d| (mt, d, true));
+        }
     }
     out
 }
 
-/// `via`: the junction line's compartment; `copied`: the organelle the
-/// copies line found the nuclear stretch in, the only recipient when that
-/// line alone says the host gave.
+/// A nuclear event's junction at an isoform join (see the module notes):
+/// what it is, if any.
+#[allow(clippy::too_many_arguments)]
+fn isoform_junction(
+    comps: &Compartments,
+    matches: &[Match],
+    e: &Event,
+    mt: usize,
+    stretches: &[(usize, u64, u64, usize)],
+    isoforms: &[crate::graph::Join],
+    events: &[Event],
+    opts: &Options,
+) -> Option<String> {
+    use crate::graph::{Point, near};
+    let (tol, flank) = (opts.min_len, (opts.min_len / 2).max(1));
+    let mut ps: Vec<&Match> = e.pieces.iter().map(|&i| &matches[i]).filter(|m| m.a.comp == mt).collect();
+    ps.sort_by_key(|m| (m.b.start, m.b.end));
+    let circular = |seq: usize| comps.list[mt].circular[seq];
+    let norm = |seq: usize, x: u64| {
+        let len = comps.seq_len(mt, seq);
+        if circular(seq) && len > 0 { x % len } else { x }
+    };
+    // a plastid stretch of the mitochondrion reaching a place from the side the walk is on
+    let plastid_beside = |p: Point, arriving: bool| -> Option<usize> {
+        stretches.iter().find_map(|&(seq, s, x, t)| {
+            if seq != p.seq {
+                return None;
+            }
+            // the walk's bases next to the place: before it arriving forward or leaving backward
+            let before = p.forward == arriving;
+            let ok = if before { s + flank <= p.pos && x + tol >= p.pos } else { s <= p.pos + tol && x >= p.pos + flank };
+            ok.then_some(t)
+        })
+    };
+    for (i, x) in ps.iter().enumerate() {
+        for y in &ps[i + 1..] {
+            if y.b.start > x.b.end + tol {
+                break;
+            }
+            if y.b.start + tol < x.b.end {
+                continue;
+            }
+            let arrive = if x.reverse {
+                Point { seq: x.a.seq, pos: norm(x.a.seq, x.a.start), forward: false }
+            } else {
+                Point { seq: x.a.seq, pos: norm(x.a.seq, x.a.end), forward: true }
+            };
+            let go_on = if y.reverse {
+                Point { seq: y.a.seq, pos: norm(y.a.seq, y.a.end), forward: false }
+            } else {
+                Point { seq: y.a.seq, pos: norm(y.a.seq, y.a.start), forward: true }
+            };
+            for j in isoforms {
+                let (lo, li) = (comps.seq_len(mt, j.out.seq), comps.seq_len(mt, j.into.seq));
+                if !near(arrive, j.out, tol, lo, circular(j.out.seq)) || !near(go_on, j.into, tol, li, circular(j.into.seq)) {
+                    continue;
+                }
+                if let Some(t) = plastid_beside(j.out, true).or_else(|| plastid_beside(j.into, false)) {
+                    return Some(format!(
+                        "junction {}:{}:{} isoform {} of {}",
+                        comps.list[mt].name,
+                        comps.seq_name(mt, j.out.seq),
+                        j.out.pos,
+                        j.label,
+                        events[t].id
+                    ));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// `via`: the junction line's compartment, and whether its junction is an
+/// isoform's; `copied`: the organelle the copies line found the nuclear
+/// stretch in, the only recipient when that line alone says the host gave.
+/// A junction at an isoform's join routes the plastid's pieces through the
+/// mitochondrion even where they only share its DNA (its MTPT undecided):
+/// the join is found only where an MTPT reaches it.
 #[allow(clippy::too_many_arguments)]
 fn decide(
     comps: &Compartments,
     matches: &[Match],
     e: &Event,
     votes: Vec<Vote>,
-    via: Option<usize>,
+    via: Option<(usize, bool)>,
     copied: Option<usize>,
     held: &[Held],
     opts: &Options,
 ) -> Direction {
+    let (via, isoform) = (via.map(|v| v.0), via.is_some_and(|v| v.1));
     let lines = |host: bool| votes.iter().filter(|v| v.host_donor == host).map(|v| v.line).collect::<BTreeSet<_>>().len();
     let (to_other, to_host) = (lines(false), lines(true));
     let grade = match (to_other, to_host) {
@@ -765,8 +880,14 @@ fn decide(
     }
     if to_other > 0 {
         d.recipient = Some(e.host);
-        let routes = donors(comps, matches, e, held, opts);
+        let mut routes = donors(comps, matches, e, held, opts);
         let pt = comps.find("plastid");
+        if let (true, Some(p)) = (isoform, pt)
+            && e.others.contains(&p)
+            && !routes.iter().any(|r| r.0 == p)
+        {
+            routes.push((p, via));
+        }
         for (c, through) in routes {
             // the junction line puts the plastid's path through the mitochondrion
             let through = if Some(c) == pt && via.is_some() { via } else { through };

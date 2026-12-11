@@ -445,7 +445,7 @@ fn stretches(matches: &[Match], e: &Event) -> Vec<Stretch> {
 
 /// The two-bit code of a letter, 4 for any other.
 #[inline]
-fn code(b: u8) -> u8 {
+pub(crate) fn code(b: u8) -> u8 {
     match b {
         b'A' | b'a' => 0,
         b'C' | b'c' => 1,
@@ -457,9 +457,14 @@ fn code(b: u8) -> u8 {
 
 /// Bases `from..to` of a sequence as two-bit codes, 4 for another letter or
 /// a place off a linear sequence's ends; a circular sequence wraps.
-fn fetch(comps: &Compartments, comp: usize, seq: usize, from: i64, to: i64) -> Vec<u8> {
+pub(crate) fn fetch(comps: &Compartments, comp: usize, seq: usize, from: i64, to: i64) -> Vec<u8> {
     let c = &comps.list[comp];
-    let len = c.genome.seq_len(seq) as i64;
+    fetch_seq(&c.genome, c.circular[seq], seq, from, to)
+}
+
+/// [`fetch`] from a genome's sequence, `circular` or not.
+pub(crate) fn fetch_seq(genome: &mmat::Genome, circular: bool, seq: usize, from: i64, to: i64) -> Vec<u8> {
+    let len = genome.seq_len(seq) as i64;
     let mut out = vec![4u8; (to - from).max(0) as usize];
     if len == 0 {
         return out;
@@ -467,7 +472,7 @@ fn fetch(comps: &Compartments, comp: usize, seq: usize, from: i64, to: i64) -> V
     let mut letters = Vec::new();
     let mut p = from;
     while p < to {
-        let (q, n) = if c.circular[seq] {
+        let (q, n) = if circular {
             let q = p.rem_euclid(len);
             (q, (len - q).min(to - p))
         } else if p < 0 {
@@ -479,7 +484,7 @@ fn fetch(comps: &Compartments, comp: usize, seq: usize, from: i64, to: i64) -> V
             (p, (len - p).min(to - p))
         };
         letters.clear();
-        c.genome.letters(seq, q as u64, (q + n) as u64, &mut letters);
+        genome.letters(seq, q as u64, (q + n) as u64, &mut letters);
         let o = (p - from) as usize;
         for (x, &b) in out[o..o + n as usize].iter_mut().zip(&letters) {
             *x = code(b);
@@ -575,7 +580,7 @@ struct Site {
 }
 
 /// The canonical code of the k-mer at `bases[s..s + k]`, if every base is a/c/g/t.
-fn canonical_at(bases: &[u8], s: usize, k: usize) -> Option<u128> {
+pub(crate) fn canonical_at(bases: &[u8], s: usize, k: usize) -> Option<u128> {
     let w = bases.get(s..s + k)?;
     let (mut f, mut r) = (0u128, 0u128);
     for (i, &c) in w.iter().enumerate() {
@@ -676,6 +681,13 @@ fn mix(x: u128) -> u64 {
 /// k-mers over its origin too): key `i`'s count in compartment `c` at
 /// `i * compartments + c`.
 fn assembly_counts(comps: &Compartments, keys: &[u128], k: usize, pool: &rayon::ThreadPool) -> Vec<u32> {
+    let genomes: Vec<(&mmat::Genome, &[bool])> = comps.list.iter().map(|c| (&c.genome, &c.circular[..])).collect();
+    genome_counts(&genomes, keys, k, pool)
+}
+
+/// [`assembly_counts`] in any genomes, each with its sequences' circularity:
+/// key `i`'s count in genome `g` at `i * genomes + g`.
+pub(crate) fn genome_counts(genomes: &[(&mmat::Genome, &[bool])], keys: &[u128], k: usize, pool: &rayon::ThreadPool) -> Vec<u32> {
     let index: HashMap<u128, u32, BuildHasherDefault<KeyHasher>> = keys.iter().enumerate().map(|(i, &x)| (x, i as u32)).collect();
     // a one-hash filter in front of the map: most k-mers are in no key
     let bits = (keys.len().max(1) * 64).next_power_of_two().max(1 << 16);
@@ -686,34 +698,35 @@ fn assembly_counts(comps: &Compartments, keys: &[u128], k: usize, pool: &rayon::
     }
     const CHUNK: u64 = 1 << 20;
     let mut jobs: Vec<(usize, usize, u64, u64)> = Vec::new();
-    for (c, comp) in comps.list.iter().enumerate() {
-        for s in 0..comp.genome.len() {
-            let len = comp.genome.seq_len(s);
+    for (c, (genome, circular)) in genomes.iter().enumerate() {
+        for s in 0..genome.len() {
+            let len = genome.seq_len(s);
             let mut p = 0;
             while p < len {
                 jobs.push((c, s, p, (p + CHUNK + k as u64 - 1).min(len)));
                 p += CHUNK;
             }
-            if comp.circular[s] && len > 0 {
+            if circular[s] && len > 0 {
                 // the k-mers over the origin: the last k - 1 bases and the first k - 1
                 jobs.push((c, s, u64::MAX, 0));
             }
         }
     }
     let mask: u128 = if k == 64 { u128::MAX } else { (1u128 << (2 * k)) - 1 };
-    let nc = comps.list.len();
+    let nc = genomes.len();
     let n = keys.len() * nc;
     // one shared array of counts, not every occurrence kept (a satellite's
     // k-mers occur thousands of times) nor an array per worker
     let counts: Vec<AtomicU32> = (0..n).map(|_| AtomicU32::new(0)).collect();
     pool.install(|| {
         jobs.par_iter().for_each(|&(c, s, from, to)| {
+            let (genome, circular) = genomes[c];
             let bases = if from == u64::MAX {
-                let len = comps.seq_len(c, s) as i64;
+                let len = genome.seq_len(s) as i64;
                 let m = (k as i64 - 1).min(len);
-                fetch(comps, c, s, len - m, len + m)
+                fetch_seq(genome, circular[s], s, len - m, len + m)
             } else {
-                fetch(comps, c, s, from as i64, to as i64)
+                fetch_seq(genome, circular[s], s, from as i64, to as i64)
             };
             let (mut f, mut r, mut run) = (0u128, 0u128, 0usize);
             let shift = 2 * (k - 1);
@@ -798,7 +811,7 @@ pub fn depth_of_peaks(peaks: &[(u32, f64)]) -> Option<f64> {
 }
 
 /// The median of some counts.
-fn median(v: &mut [f64]) -> Option<f64> {
+pub(crate) fn median(v: &mut [f64]) -> Option<f64> {
     if v.is_empty() {
         return None;
     }
@@ -902,7 +915,7 @@ fn step(counts: &[Option<u32>], b: usize, k: usize) -> Option<i64> {
 }
 
 /// The k-mer counts for `keys` (sorted, distinct canonical codes) from the reads.
-fn read_counts(reads: &Reads, table: Option<&mmkt::Table>, keys: &[u128], k: usize, threads: usize, pool: &rayon::ThreadPool) -> Result<Vec<u16>> {
+pub(crate) fn read_counts(reads: &Reads, table: Option<&mmkt::Table>, keys: &[u128], k: usize, threads: usize, pool: &rayon::ThreadPool) -> Result<Vec<u16>> {
     use mmkt::KmerCounts;
     match (&reads.source, table) {
         (Source::Table(_), Some(t)) => {
@@ -927,14 +940,42 @@ fn read_counts(reads: &Reads, table: Option<&mmkt::Table>, keys: &[u128], k: usi
     }
 }
 
-/// Tests every event's joins against the reads.
-pub fn gather(comps: &Compartments, matches: &[Match], events: &[Event], reads: &Reads, threads: usize) -> Result<Evidence> {
-    let t0 = Instant::now();
+/// What the reads and the assembly hold of the k-mers of a window of bases
+/// ([`gather_with`]): per k-mer start in the window, its count in the reads
+/// and its copies in each compartment.
+#[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub struct Profile {
+    /// Per k-mer start: the count in the reads, `None` where the k-mer
+    /// touches another letter than a/c/g/t.
+    pub reads: Vec<Option<u32>>,
+    /// Per k-mer start, its copies in each compartment, [`Profile::compartments`]
+    /// to a k-mer (0 where `reads` is `None`).
+    pub copies: Vec<u32>,
+    /// Compartments per k-mer in `copies`.
+    pub compartments: usize,
+}
+
+impl Profile {
+    /// The copies of the k-mer starting at `i` in each compartment.
+    pub fn copies_at(&self, i: usize) -> &[u32] {
+        &self.copies[i * self.compartments..(i + 1) * self.compartments]
+    }
+}
+
+/// A thread pool of `threads` (0: the default).
+pub(crate) fn pool(threads: usize) -> Result<(usize, rayon::ThreadPool)> {
     let threads = if threads == 0 { mmat::default_threads() } else { threads };
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(threads)
         .build()
         .map_err(|e| Error::Invalid(format!("can't start {threads} threads: {e}")))?;
+    Ok((threads, pool))
+}
+
+/// The reads' table (and its histogram, if beside it), or none for read
+/// files; and the k-mer length.
+pub(crate) fn open(reads: &Reads) -> Result<(Option<mmkt::Table>, Option<mmkt::Histogram>, usize)> {
     let (table, hist) = match &reads.source {
         Source::Table(p) => {
             let path = ktab(p);
@@ -958,6 +999,77 @@ pub fn gather(comps: &Compartments, matches: &[Match], events: &[Event], reads: 
     if !(mmkt::MIN_K..=mmkt::MAX_K.min(64)).contains(&k) {
         return Err(Error::Invalid(format!("k = {k}: mmom counts k-mers of {} to 64 bases", mmkt::MIN_K)));
     }
+    Ok((table, hist, k))
+}
+
+/// The [`Profile`]s of some windows (made by `windows` for the reads' k-mer
+/// length) against the reads and `genomes` (each with its sequences'
+/// circularity; the profiles' copies are by genome), without an assembly's
+/// events: for an organelle graph read without a nuclear assembly. Returns
+/// the k-mer length, the nucleus's depth ([`Reads::depth`], else from the
+/// table's histogram) and the profiles.
+pub fn profiles(
+    reads: &Reads,
+    genomes: &[(&mmat::Genome, &[bool])],
+    windows: &dyn Fn(usize) -> Vec<Vec<u8>>,
+    threads: usize,
+) -> Result<(usize, Depth, Vec<Profile>)> {
+    let (threads, pool) = pool(threads)?;
+    let (table, hist, k) = open(reads)?;
+    let depth = if let Some(d) = reads.depth {
+        Depth { both: d, from: "given", peaks: Vec::new() }
+    } else if let Some(h) = &hist {
+        let hv: Vec<(u32, i64)> = h.iter().collect();
+        let p = peaks(&hv);
+        let both = depth_of_peaks(&p).ok_or_else(|| Error::Invalid("the reads' k-mer histogram has no peak: give the depth".into()))?;
+        Depth { both, from: "histogram", peaks: p }
+    } else {
+        return Err(Error::Invalid("without a nuclear assembly the nuclear depth comes from the table's histogram: give a table with its .hist, or the depth".into()));
+    };
+    let windows = windows(k);
+    let mut keys: Vec<u128> = windows.iter().flat_map(|w| (0..w.len().saturating_sub(k - 1)).filter_map(|i| canonical_at(w, i, k))).collect();
+    pool.install(|| keys.par_sort_unstable());
+    keys.dedup();
+    let counts = read_counts(reads, table.as_ref(), &keys, k, threads, &pool)?;
+    let copies = genome_counts(genomes, &keys, k, &pool);
+    let nc = genomes.len();
+    let profiles = windows
+        .iter()
+        .map(|w| {
+            let n = w.len().saturating_sub(k - 1);
+            let mut p = Profile { reads: Vec::with_capacity(n), copies: vec![0; n * nc], compartments: nc };
+            for i in 0..n {
+                let x = canonical_at(w, i, k);
+                let at = x.and_then(|x| keys.binary_search(&x).ok());
+                p.reads.push(x.map(|_| at.map_or(0, |j| counts[j] as u32)));
+                if let Some(j) = at {
+                    p.copies[i * nc..(i + 1) * nc].copy_from_slice(&copies[j * nc..(j + 1) * nc]);
+                }
+            }
+            p
+        })
+        .collect();
+    Ok((k, depth, profiles))
+}
+
+/// The k-mer length the reads are counted at: the table's, else [`Reads::k`].
+pub fn k_of(reads: &Reads) -> Result<usize> {
+    open(reads).map(|x| x.2)
+}
+
+/// Tests every event's joins against the reads.
+pub fn gather(comps: &Compartments, matches: &[Match], events: &[Event], reads: &Reads, threads: usize) -> Result<Evidence> {
+    gather_with(comps, matches, events, reads, threads, &[]).map(|x| x.0)
+}
+
+/// [`gather`], and in the same pass over the reads the [`Profile`] of each of
+/// `windows` (bases as two-bit codes, 4 for another letter): what the reads
+/// and the assembly hold of their k-mers. The evidence is the same with
+/// windows as without.
+pub fn gather_with(comps: &Compartments, matches: &[Match], events: &[Event], reads: &Reads, threads: usize, windows: &[Vec<u8>]) -> Result<(Evidence, Vec<Profile>)> {
+    let t0 = Instant::now();
+    let (threads, pool) = pool(threads)?;
+    let (table, hist, k) = open(reads)?;
     let mut sites = pool.install(|| sites(comps, matches, events, k));
 
     // the depth samples: nuclear k-mers spread evenly (for the depth without a
@@ -1008,6 +1120,14 @@ pub fn gather(comps: &Compartments, matches: &[Match], events: &[Event], reads: 
                 if (i + k > s.b && i < s.b) || s.flank.contains(&i) {
                     asm_keys.push(x);
                 }
+            }
+        }
+    }
+    for w in windows {
+        for i in 0..w.len().saturating_sub(k - 1) {
+            if let Some(x) = canonical_at(w, i, k) {
+                keys.push(x);
+                asm_keys.push(x);
             }
         }
     }
@@ -1108,7 +1228,23 @@ pub fn gather(comps: &Compartments, matches: &[Match], events: &[Event], reads: 
         by_event[j.event].push((comps.list[j.comp].is_nuclear(), j.call));
     }
     let support = by_event.iter().map(|v| Support::of(v)).collect();
-    Ok(Evidence { reads: reads.clone(), k, depth, organelle_depth, junctions, support, seconds: t0.elapsed().as_secs_f64() })
+    let profiles = windows
+        .iter()
+        .map(|w| {
+            let n = w.len().saturating_sub(k - 1);
+            let mut p = Profile { reads: Vec::with_capacity(n), copies: vec![0; n * nc], compartments: nc };
+            for i in 0..n {
+                let x = canonical_at(w, i, k);
+                p.reads.push(x.map(|x| count_of(x).unwrap_or(0)));
+                if let Some(v) = x.and_then(copies_of) {
+                    p.copies[i * nc..(i + 1) * nc].copy_from_slice(v);
+                }
+            }
+            p
+        })
+        .collect();
+    let ev = Evidence { reads: reads.clone(), k, depth, organelle_depth, junctions, support, seconds: t0.elapsed().as_secs_f64() };
+    Ok((ev, profiles))
 }
 
 #[cfg(test)]

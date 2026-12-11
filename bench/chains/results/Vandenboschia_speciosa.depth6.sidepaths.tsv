@@ -1,0 +1,13 @@
+#mm {"tool":"mmom","version":"0.1.0","git":"521b6a099f41-dirty","cmd":["graph","/lustre/scratch122/tol/teams/blaxter/users/mb39/plant_organellar_database/data/mito/Vandenboschia_speciosa/Vandenboschia_speciosa.k1001.s31.c15.mito.gfa","--assembled","/lustre/scratch122/tol/teams/blaxter/users/mb39/plant_organellar_database/data/mito/Vandenboschia_speciosa/Vandenboschia_speciosa.k1001.s31.c15.mito.ctg.fasta","--kmers","/lustre/scratch122/tol/data/c/8/3/9/e/8/Vandenboschia_speciosa/genomic_data/voVanSpec1/pacbio/kmer/k31/fastk.ktab","--graph-depth","225.0","-o","/lustre/scratch122/tol/teams/blaxter/users/mb39/ctmp/claude-20378/s/268615208638/scratchpad/stage4/final_d6/Vandenboschia_speciosa","--depth","6","--plastid","/lustre/scratch122/tol/teams/blaxter/users/mb39/plant_organellar_database/data/plastid/Vandenboschia_speciosa/Vandenboschia_speciosa.k1001.s31.c100.pltd.ctg.fasta"],"inputs":[{"path":"/lustre/scratch122/tol/teams/blaxter/users/mb39/plant_organellar_database/data/mito/Vandenboschia_speciosa/Vandenboschia_speciosa.k1001.s31.c15.mito.gfa","size":787179,"fp":"xxh3:918006f0bf8be97a"},{"path":"/lustre/scratch122/tol/teams/blaxter/users/mb39/plant_organellar_database/data/mito/Vandenboschia_speciosa/Vandenboschia_speciosa.k1001.s31.c15.mito.ctg.fasta","size":631739,"fp":"xxh3:55beed18dcedb611"},{"path":"/lustre/scratch122/tol/teams/blaxter/users/mb39/plant_organellar_database/data/plastid/Vandenboschia_speciosa/Vandenboschia_speciosa.k1001.s31.c100.pltd.ctg.fasta","size":149501,"fp":"xxh3:baa320d4385cd8c5"},{"path":"/lustre/scratch122/tol/data/c/8/3/9/e/8/Vandenboschia_speciosa/genomic_data/voVanSpec1/pacbio/kmer/k31/fastk.ktab","size":134217744,"fp":"xxh3:5e2981f2a7063218"}]}
+compartment	piece	segments	bp	depth	ratio	embedded	placed_bp	links	kmers	read_depth	organelle_depth	nuclear_depth	nuclear_share	plastid_share	joins	unsupported	verdict
+mito	P1	u55,u56,u209	4778	22.4	0.099	true	3095	4	90	77.0	292.0	6.0	-	0.000	4	0	minor_organelle
+mito	P2	u57	1682	16.0	0.071	true	0	3	30	107.0	292.0	6.0	-	0.000	3	0	minor_organelle
+mito	P3	u81	1573	17.0	0.076	true	0	2	30	107.0	292.0	6.0	-	0.000	2	0	minor_organelle
+mito	P4	u88	2145	16.0	0.071	true	0	2	0	-	292.0	6.0	-	-	2	0	shared
+mito	P5	u101	1625	37.0	0.164	true	0	2	30	131.5	292.0	6.0	-	0.000	2	0	minor_organelle
+mito	P6	u166	1550	15.0	0.067	true	0	2	0	-	292.0	6.0	-	-	2	0	shared
+mito	P7	u168	1554	23.0	0.102	true	0	2	0	-	292.0	6.0	-	-	2	0	shared
+mito	P8	u172	1541	43.0	0.191	true	1541	2	0	-	292.0	6.0	-	-	2	0	shared
+mito	P9	u193	1557	33.0	0.147	true	0	2	32	305.5	292.0	6.0	-	0.000	2	0	organelle
+mito	P10	u198	1404	24.0	0.107	true	0	2	0	-	292.0	6.0	-	-	2	0	shared
+mito	P11	u226	1418	37.0	0.164	true	0	2	0	-	292.0	6.0	-	-	2	0	shared

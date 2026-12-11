@@ -22,6 +22,16 @@
 //! A copy differs from its source by substitutions and indels of 1-3 bases, at
 //! a planned identity; the truth table counts both.
 //!
+//! ## Isoform chains
+//!
+//! A NUMT+MTPT through an isoform ([`Kind::NumtMtptIsoform`], not planted by
+//! default) copies a planted MTPT exactly, without the mitochondrial flanks it
+//! sits between, followed by a mitochondrial stretch from elsewhere: the
+//! plastid-mitochondrion join it carries is one the assembled mitochondrion
+//! lacks, a join of a recombination isoform. [`write_graph`] writes the
+//! mitochondrion's assembly graph with that isoform's links (`mito.gfa`), so
+//! mmom's junction line can find it there ([`crate::graph`]).
+//!
 //! ## A relative
 //!
 //! With a [`Split`], it also makes a relative's genome. Transfers planted
@@ -71,6 +81,10 @@ pub enum Kind {
     Nupt,
     /// Two separate mitochondrial stretches, joined, to the nucleus.
     MosaicNumt,
+    /// A planted MTPT and a mitochondrial stretch from elsewhere, joined as an
+    /// isoform of the mitochondrion joins them, to the nucleus (see the module
+    /// notes). Not in [`Kind::ALL`]: planted when asked for.
+    NumtMtptIsoform,
 }
 
 impl Kind {
@@ -88,6 +102,7 @@ impl Kind {
             Kind::Numt => "numt",
             Kind::Nupt => "nupt",
             Kind::MosaicNumt => "mosaic-numt",
+            Kind::NumtMtptIsoform => "numt+mtpt-isoform",
         }
     }
 
@@ -97,7 +112,7 @@ impl Kind {
             Kind::NuclearInMito => "nuclear-in-mito",
             Kind::Mtpt => "MTPT",
             Kind::MitoInPlastid => "mito-in-plastid",
-            Kind::NumtMtpt => "NUMT+MTPT",
+            Kind::NumtMtpt | Kind::NumtMtptIsoform => "NUMT+MTPT",
             Kind::Numt | Kind::MosaicNumt => "NUMT",
             Kind::Nupt => "NUPT",
         }
@@ -105,13 +120,13 @@ impl Kind {
 
     /// The kind of a name, case ignored.
     pub fn parse(s: &str) -> Option<Kind> {
-        Kind::ALL.into_iter().find(|k| k.name().eq_ignore_ascii_case(s.trim()))
+        Kind::ALL.into_iter().chain([Kind::NumtMtptIsoform]).find(|k| k.name().eq_ignore_ascii_case(s.trim()))
     }
 
     /// Every compartment it needs: its two ends and, for a NUMT+MTPT, the plastid.
     pub fn needs(self) -> Vec<&'static str> {
         let (d, r) = self.ends();
-        if self == Kind::NumtMtpt { vec![d, r, "plastid"] } else { vec![d, r] }
+        if matches!(self, Kind::NumtMtpt | Kind::NumtMtptIsoform) { vec![d, r, "plastid"] } else { vec![d, r] }
     }
 
     /// The donor and recipient compartments.
@@ -120,7 +135,7 @@ impl Kind {
             Kind::NuclearInMito => (NUCLEAR, "mito"),
             Kind::Mtpt => ("plastid", "mito"),
             Kind::MitoInPlastid => ("mito", "plastid"),
-            Kind::NumtMtpt | Kind::Numt | Kind::MosaicNumt => ("mito", NUCLEAR),
+            Kind::NumtMtpt | Kind::Numt | Kind::MosaicNumt | Kind::NumtMtptIsoform => ("mito", NUCLEAR),
             Kind::Nupt => ("plastid", NUCLEAR),
         }
     }
@@ -237,7 +252,9 @@ pub struct Planted {
     pub substitutions: u64,
     /// Indels made.
     pub indels: u64,
-    /// For a NUMT+MTPT, the planted MTPT (index into [`Simulated::planted`]) its donor stretch holds.
+    /// For a NUMT+MTPT, the planted MTPT (index into [`Simulated::planted`])
+    /// its donor stretch holds; for one through an isoform, the MTPT it copies
+    /// (its first donor stretch, its second the stretch the isoform joins it to).
     pub holds: Option<usize>,
     /// Before or after the split, with a relative.
     pub when: When,
@@ -388,14 +405,18 @@ pub struct ReadPlan {
     pub one: f64,
     /// The share of transfers in no read.
     pub unread: f64,
+    /// Each isoform's depth (of a [`Kind::NumtMtptIsoform`]), as a share of
+    /// its organelle's.
+    pub isoform: f64,
 }
 
 impl Default for ReadPlan {
     /// A depth of 30, organelles at 10 times it, reads of 10-20 kb with
     /// 0.1% substitutions, haplotypes 0.2% apart, a quarter of nuclear
-    /// transfers on one haplotype and a tenth of all in no read.
+    /// transfers on one haplotype and a tenth of all in no read; isoforms at
+    /// a quarter of their organelle's depth.
     fn default() -> ReadPlan {
-        ReadPlan { depth: 30.0, organelle: 10.0, length: (10_000, 20_000), errors: 0.001, het: 0.002, one: 0.25, unread: 0.1 }
+        ReadPlan { depth: 30.0, organelle: 10.0, length: (10_000, 20_000), errors: 0.001, het: 0.002, one: 0.25, unread: 0.1, isoform: 0.25 }
     }
 }
 
@@ -433,7 +454,12 @@ pub struct Haplotypes {
     /// The nucleus's second haplotype: the first without the transfers on one
     /// haplotype, with substitutions.
     second: Vec<Vec<u8>>,
+    /// Per isoform chain: the isoform's join, with its organelle's index.
+    isoforms: Vec<(usize, Vec<u8>)>,
 }
+
+/// Bases of an isoform's molecule each side of its join, in reads.
+const ISOFORM_SIDE: u64 = 6_000;
 
 /// The seed of the reads' own random stream, from the plan's.
 fn read_seed(seed: u64) -> u64 {
@@ -484,7 +510,21 @@ pub fn haplotypes(comps: &Compartments, sim: &Simulated, plan: &ReadPlan, seed: 
     cut(&mut nucleus, &|z| z != Zygosity::Both, Some(nuclear));
     let mut second = vec![std::mem::take(&mut nucleus[nuclear])];
     substitute(&mut rng, &mut second, plan.het);
-    Ok(Haplotypes { zygosity, first, second: second.pop().expect("one compartment") })
+    // each isoform chain's isoform: the mitochondrion up to its MTPT's end, then on from the other stretch
+    let isoforms = sim
+        .planted
+        .iter()
+        .filter(|p| p.kind == Kind::NumtMtptIsoform)
+        .map(|p| {
+            let (a, b) = (p.from[0], p.from[1]);
+            let (sa, sb) = (&sim.seqs[a.comp][a.seq], &sim.seqs[b.comp][b.seq]);
+            let (la, lb) = (sa.len() as u64, sb.len() as u64);
+            let mut m: Vec<u8> = (0..ISOFORM_SIDE.min(la)).rev().map(|i| sa[((a.end + la - 1 - i) % la) as usize]).collect();
+            m.extend((0..ISOFORM_SIDE.min(lb)).map(|i| sb[((b.start + i) % lb) as usize]));
+            (a.comp, m)
+        })
+        .collect();
+    Ok(Haplotypes { zygosity, first, second: second.pop().expect("one compartment"), isoforms })
 }
 
 /// Writes HiFi-like reads of the haplotypes as FASTA (`>r1`, ...; one line
@@ -492,8 +532,11 @@ pub fn haplotypes(comps: &Compartments, sim: &Simulated, plan: &ReadPlan, seed: 
 /// lengths drawn evenly, starts drawn evenly (on a linear sequence from a
 /// read's length before it, the read cut at the ends, so the ends are read
 /// as deep as the middle; on a circular one anywhere, over the origin), with
-/// substitutions at the error rate, half reverse complemented. Returns the
-/// reads and bases written.
+/// substitutions at the error rate, half reverse complemented. Then, for each
+/// isoform chain ([`Kind::NumtMtptIsoform`]), reads of its isoform's join:
+/// 6 kb of the mitochondrion up to the MTPT's end and 6 kb from where the
+/// other stretch starts, read at [`ReadPlan::isoform`] of the organelle's
+/// depth. Returns the reads and bases written.
 pub fn write_reads(w: &mut impl Write, comps: &Compartments, haps: &Haplotypes, plan: &ReadPlan, seed: u64) -> io::Result<(u64, u64)> {
     let mut rng = Rng::new(read_seed(seed).rotate_left(17));
     let (mut n, mut total) = (0u64, 0u64);
@@ -536,6 +579,28 @@ pub fn write_reads(w: &mut impl Write, comps: &Compartments, haps: &Haplotypes, 
                     w.write_all(b"\n")?;
                 }
             }
+        }
+    }
+    for (_, m) in &haps.isoforms {
+        let len = m.len() as u64;
+        let target = (plan.depth * plan.organelle * plan.isoform * len as f64).round() as u64;
+        let mut made = 0u64;
+        while made < target && len > 0 {
+            let l = plan.length.0 + rng.below(plan.length.1 - plan.length.0 + 1);
+            let start = rng.below(len + l - 1) as i64 - (l as i64 - 1);
+            let (a, b) = (start.max(0) as usize, ((start + l as i64) as u64).min(len) as usize);
+            buf.clear();
+            buf.extend_from_slice(&m[a..b]);
+            made += buf.len() as u64;
+            substitute_one(&mut rng, &mut buf, plan.errors);
+            if rng.below(2) == 1 {
+                buf = revcomp(&buf);
+            }
+            n += 1;
+            total += buf.len() as u64;
+            writeln!(w, ">r{n}")?;
+            w.write_all(&buf)?;
+            w.write_all(b"\n")?;
         }
     }
     Ok((n, total))
@@ -603,6 +668,22 @@ impl Sim<'_> {
                     }
                     holds = Some(m);
                     vec![s]
+                }
+                Kind::NumtMtptIsoform => {
+                    let held: HashSet<usize> = self.planted.iter().filter_map(|p| p.holds).collect();
+                    let free: Vec<usize> =
+                        (0..self.planted.len()).filter(|&i| self.planted[i].kind == Kind::Mtpt && !held.contains(&i)).collect();
+                    if free.is_empty() {
+                        return false;
+                    }
+                    let m = free[self.rng.below(free.len() as u64) as usize];
+                    let at = self.planted[m].at;
+                    // the stretch the isoform joins the MTPT's end to: clear of every planted stretch
+                    let lo = self.plan.length.0;
+                    let f = lo + self.rng.below(2000u64.saturating_sub(lo) + 1);
+                    let Some(b) = self.donor(d, f, true) else { continue };
+                    holds = Some(m);
+                    vec![at, b]
                 }
                 Kind::MosaicNumt => {
                     let len = self.length().max(2 * self.plan.length.0);
@@ -785,6 +866,66 @@ pub fn revcomp(s: &[u8]) -> Vec<u8> {
             _ => b'N',
         })
         .collect()
+}
+
+/// Writes the edited mitochondrion's assembly graph as GFA 1, if any isoform
+/// chain ([`Kind::NumtMtptIsoform`]) was planted: each mitochondrial sequence
+/// cut into segments at the ends of the stretches the chains join, linked
+/// in order (round the circle for a circular one), and one link more per
+/// chain, from the segment ending at its MTPT's end to the segment starting
+/// where the other stretch starts: the isoform join. Every segment has the
+/// same depth (`DP:f:100`). Returns whether it wrote a graph.
+pub fn write_graph(w: &mut impl Write, comps: &Compartments, sim: &Simulated) -> io::Result<bool> {
+    let Some(mt) = comps.find("mito") else { return Ok(false) };
+    let chains: Vec<&Planted> = sim.planted.iter().filter(|p| p.kind == Kind::NumtMtptIsoform).collect();
+    if chains.is_empty() {
+        return Ok(false);
+    }
+    writeln!(w, "H\tVN:Z:1.0")?;
+    let name = |q: usize, i: usize| format!("s{}_{}", q + 1, i + 1);
+    // per sequence: the cuts (segment i starts at cut i)
+    let mut cuts: Vec<Vec<u64>> = Vec::new();
+    for (q, seq) in sim.seqs[mt].iter().enumerate() {
+        let len = (seq.len() as u64).max(1);
+        let mut c: Vec<u64> = vec![0];
+        for p in &chains {
+            let (a, b) = (p.from[0], p.from[1]);
+            if a.seq == q {
+                c.push(a.end % len);
+            }
+            if b.seq == q {
+                c.push(b.start % len);
+            }
+        }
+        c.sort_unstable();
+        c.dedup();
+        for (i, &x) in c.iter().enumerate() {
+            let y = c.get(i + 1).copied().unwrap_or(seq.len() as u64);
+            w.write_all(format!("S\t{}\t", name(q, i)).as_bytes())?;
+            w.write_all(&seq[x as usize..y as usize].to_ascii_uppercase())?;
+            writeln!(w, "\tDP:f:100")?;
+        }
+        for i in 0..c.len() {
+            if i + 1 < c.len() {
+                writeln!(w, "L\t{}\t+\t{}\t+\t0M", name(q, i), name(q, i + 1))?;
+            } else if comps.list[mt].circular[q] && c.len() > 1 {
+                writeln!(w, "L\t{}\t+\t{}\t+\t0M", name(q, i), name(q, 0))?;
+            }
+        }
+        cuts.push(c);
+    }
+    for p in &chains {
+        let (a, b) = (p.from[0], p.from[1]);
+        let la = (sim.seqs[mt][a.seq].len() as u64).max(1);
+        let lb = (sim.seqs[mt][b.seq].len() as u64).max(1);
+        // the segment ending at the MTPT's end: the one before the cut there
+        let ca = &cuts[a.seq];
+        let ia = ca.iter().position(|&x| x == a.end % la).expect("a cut at the MTPT's end");
+        let ia = if ia == 0 { ca.len() - 1 } else { ia - 1 };
+        let ib = cuts[b.seq].iter().position(|&x| x == b.start % lb).expect("a cut at the stretch's start");
+        writeln!(w, "L\t{}\t+\t{}\t+\t0M", name(a.seq, ia), name(b.seq, ib))?;
+    }
+    Ok(true)
 }
 
 /// Writes the edited assembly as FASTA, 80 bases a line: the nucleus first,

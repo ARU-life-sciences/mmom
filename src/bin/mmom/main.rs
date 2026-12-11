@@ -32,6 +32,10 @@ enum Cmd {
     Reads(ReadsArgs),
     /// Show the compartments mmom finds in an assembly, without searching
     Check(CheckArgs),
+    /// Read an organelle's assembly graph against its assembled sequence and the reads, without a
+    /// nuclear assembly: graph.tsv, links.tsv and sidepaths.tsv (each low-depth side path's
+    /// verdict)
+    Graph(GraphArgs),
     /// Plant transfers in an assembly at known places, for measuring mmom: writes the edited
     /// assembly (genome.fa) and the truth (truth.tsv)
     Simulate(SimulateArgs),
@@ -135,6 +139,16 @@ struct ScanArgs {
     /// ancient homology, not a transfer
     #[arg(long, default_value_t = 90.0)]
     homology_identity: f64,
+    /// An organelle's assembly graph (GFA 1: oatk, MitoHiFi, hifiasm), as NAME=FILE
+    /// (mito=asm.mito.gfa): the junction line reads the isoforms its links make, and with reads its
+    /// low-depth side paths get a verdict. Gives chains.tsv, graph.tsv, links.tsv and
+    /// sidepaths.tsv. Repeatable
+    #[arg(long = "graph", value_name = "NAME=FILE")]
+    graphs: Vec<String>,
+    /// Write chains.tsv (the joins inside events of mitochondrial and plastid DNA, read against
+    /// the reads) even without --graph
+    #[arg(long)]
+    chains: bool,
     #[command(flatten)]
     reads: ReadArgs,
 }
@@ -211,6 +225,44 @@ struct RelativeArgs {
 }
 
 #[derive(Args)]
+struct GraphArgs {
+    /// The organelle's assembly graph (GFA 1)
+    gfa: PathBuf,
+    /// The organelle's assembled sequence(s) the graph is read against (circular unless named by
+    /// --linear)
+    #[arg(long, value_name = "FILE")]
+    assembled: PathBuf,
+    /// The organelle's compartment
+    #[arg(long, default_value = "mito")]
+    name: String,
+    /// The plastid's sequence(s): side paths of plastid DNA are then called plastid_copy
+    #[arg(long, value_name = "FILE")]
+    plastid: Option<PathBuf>,
+    /// The nuclear assembly: side paths it holds are then called nuclear_copy (organelle sequences
+    /// in it, by their headers, are left out)
+    #[arg(long, value_name = "FILE")]
+    nuclear: Option<PathBuf>,
+    /// Assembled sequences that are linear (the rest are taken as circular)
+    #[arg(long, value_name = "SEQ[,SEQ]", value_delimiter = ',')]
+    linear: Vec<String>,
+    /// The organelle's depth in the graph's tags, to judge low segments by (below 0.2 of it)
+    /// [default: the length-weighted median depth of the segments on the assembled sequence]
+    #[arg(long, value_name = "DEPTH")]
+    graph_depth: Option<f64>,
+    #[command(flatten)]
+    reads: ReadArgs,
+    /// Output directory
+    #[arg(short, long, value_name = "DIR")]
+    out: PathBuf,
+    /// Threads [default: $LSB_DJOB_NUMPROC, else all cores]
+    #[arg(short, long, default_value_t = 0, hide_default_value = true)]
+    threads: usize,
+    /// Leave the provenance line out of the outputs
+    #[arg(long)]
+    no_provenance: bool,
+}
+
+#[derive(Args)]
 struct CheckArgs {
     #[command(flatten)]
     input: InputArgs,
@@ -225,7 +277,10 @@ struct SimulateArgs {
     out: PathBuf,
     /// Kinds to plant, comma-separated: nuclear-in-mito, mtpt, mito-in-plastid, numt+mtpt (a
     /// mitochondrial stretch holding a planted MTPT), numt, nupt, mosaic-numt (two separate
-    /// mitochondrial stretches joined); kinds needing a compartment the assembly lacks are skipped
+    /// mitochondrial stretches joined); kinds needing a compartment the assembly lacks are skipped.
+    /// Not by default: numt+mtpt-isoform (a planted MTPT joined to a mitochondrial stretch from
+    /// elsewhere, as a recombination isoform joins them; writes the mitochondrion's graph with that
+    /// isoform, mito.gfa)
     #[arg(long, value_delimiter = ',', default_value = "nuclear-in-mito,mtpt,mito-in-plastid,numt+mtpt,numt,nupt,mosaic-numt")]
     kinds: Vec<String>,
     /// Transfers of each kind
@@ -282,6 +337,9 @@ struct SimulateArgs {
     /// With --reads: the share of transfers in no read (the assembly has them, no molecule does)
     #[arg(long, default_value_t = 0.1)]
     unread: f64,
+    /// With --reads and numt+mtpt-isoform: each isoform's depth, as a share of the organelle's
+    #[arg(long, default_value_t = 0.25)]
+    isoform_depth: f64,
 }
 
 fn inputs(a: &InputArgs) -> mmom::Result<Inputs> {
@@ -322,6 +380,7 @@ fn provenance(a: &InputArgs, i: &Inputs) -> mmio::Provenance {
         .inputs(i.genes.iter().map(|(_, f)| f))
         .inputs(i.relatives.iter().map(|r| &r.path))
         .inputs(i.reads.iter().flat_map(|r| r.paths()))
+        .inputs(i.graphs.iter().map(|(_, f)| f))
 }
 
 fn describe(c: &Compartments) -> String {
@@ -360,6 +419,11 @@ fn scan(a: &ScanArgs, m: &ArgMatches, saved: Option<&mmom::state::Saved>) -> mmo
         i.relatives.push(mmom::relative::Relative::parse(r)?);
     }
     i.reads = a.reads.reads();
+    for g in &a.graphs {
+        let (n, f) = name_value(g)?;
+        i.graphs.push((n, f.into()));
+    }
+    i.chains = a.chains;
     let prov = provenance(&a.input, &i).inputs(saved.map(|s| &s.path));
     let mut opts = Options::default();
     opts.evalue = a.evalue;
@@ -386,6 +450,11 @@ fn scan(a: &ScanArgs, m: &ArgMatches, saved: Option<&mmom::state::Saved>) -> mmo
     eprintln!("mmom: {} ({:.1} s)", describe(&comps), t.elapsed().as_secs_f64());
     if !comps.dropped.is_empty() {
         eprintln!("mmom: left out {} assembly sequence(s) replaced by --organelle files", comps.dropped.len());
+    }
+    let t = Instant::now();
+    let graphs = mmom::read_graphs(&comps, &i)?;
+    for g in &graphs {
+        eprintln!("mmom: {} ({:.1} s)", describe_graph(&comps.list[g.comp].name, g), t.elapsed().as_secs_f64());
     }
     let t = Instant::now();
     let folds = mmom::fold::find(&comps, &opts)?;
@@ -416,7 +485,8 @@ fn scan(a: &ScanArgs, m: &ArgMatches, saved: Option<&mmom::state::Saved>) -> mmo
         relatives.push(mmom::relative::compare(&comps, &matches, &events, r, &opts)?);
     }
     let votes = mmom::relative::votes(&comps, &events, &relatives);
-    mmom::direction::assign_with(&comps, &folds, &matches, &genes, &mut events, &votes, &opts);
+    let joins = mmom::joins(&graphs);
+    mmom::direction::assign_full(&comps, &folds, &matches, &genes, &mut events, &votes, &joins, &opts);
     for c in &mut relatives {
         c.fit(&comps, &events);
         let n = (0..events.len()).filter(|&k| comps.list[events[k].host].is_nuclear()).count();
@@ -459,19 +529,185 @@ fn scan(a: &ScanArgs, m: &ArgMatches, saved: Option<&mmom::state::Saved>) -> mmo
         mmom::state::write(&mut w, &comps, &state_args(m), &cwd, &searched, &genes).expect("writing to memory");
         w
     };
+    let mut chains = (i.chains || !graphs.is_empty()).then(|| mmom::chain::find(&comps, &matches, &events, &joins, &opts));
+    let mut sidepaths = vec![None; graphs.len()];
     if let Some(r) = &i.reads {
-        let ev = mmom::reads::gather(&comps, &matches, &events, r, opts.threads)?;
+        let (ev, s) = mmom::evidence(&comps, &matches, &events, r, &graphs, chains.as_deref_mut(), opts.threads)?;
         eprintln!("mmom: {}", describe_reads(&ev));
         run_reads = Some(ev);
+        sidepaths = s;
+    }
+    if let Some(ch) = &chains {
+        eprintln!("mmom: {}", describe_chains(ch));
+    }
+    for (g, s) in graphs.iter().zip(&sidepaths) {
+        if let Some(s) = s {
+            eprintln!("mmom: {} side paths: {}", comps.list[g.comp].name, describe_sidepaths(s));
+        }
     }
     let mut run = Run::new(comps, folds, matches, genes, events);
     run.rate = opts.rate.or_else(|| relatives.iter().find_map(|c| c.implied_rate()));
     run.relatives = relatives;
     run.reads = run_reads;
+    run.graphs = graphs;
+    run.chains = chains;
+    run.sidepaths = sidepaths;
     let written = mmom::output::write_all(&run, &a.out, &prov)?;
     let path = a.out.join(mmom::state::FILE);
     std::fs::write(&path, state).map_err(|e| mmom::Error::Output { path, source: e })?;
     eprintln!("mmom: wrote {} files to {}", written.len() + 1, a.out.display());
+    Ok(())
+}
+
+/// One line on a graph read against its compartment.
+fn describe_graph(name: &str, g: &mmom::graph::Graph) -> String {
+    let (placed, kinds) = g.counts();
+    let embedded = g.pieces.iter().filter(|p| p.embedded).count();
+    format!(
+        "{name} graph {}: {} segments ({placed} on the assembled sequence), {} links ({} assembled, {} of them with the overlap twice in the assembled sequence; {} isoform; {} open between sequence ends; {} to segments off it); depth {}; {} low pieces ({embedded} side paths, {} bp)",
+        g.path.display(),
+        g.segments.len(),
+        g.links.len(),
+        kinds[0],
+        g.doubled(),
+        kinds[1],
+        kinds[2],
+        kinds[3],
+        g.depth.map_or("-".to_string(), |d| format!("{d:.1}")),
+        g.pieces.len(),
+        g.pieces.iter().filter(|p| p.embedded).map(|p| p.bp).sum::<u64>(),
+    )
+}
+
+/// One line on the chains' joins.
+fn describe_chains(ch: &[mmom::chain::Chain]) -> String {
+    use mmom::chain::ChainCall;
+    let mut kinds: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    for c in ch {
+        *kinds.entry(c.join.name()).or_default() += 1;
+    }
+    let kinds: Vec<String> = kinds.iter().map(|(k, n)| format!("{n} {k}")).collect();
+    let calls: Vec<String> = ChainCall::ALL
+        .iter()
+        .map(|&k| (k, ch.iter().filter(|c| c.reads.as_ref().is_some_and(|r| r.call == k)).count()))
+        .filter(|x| x.1 > 0)
+        .map(|(k, n)| format!("{n} {}", k.name()))
+        .collect();
+    let mut events: Vec<usize> = ch.iter().map(|c| c.event).collect();
+    events.dedup();
+    format!(
+        "chains: {} joins inside {} events{}{}",
+        ch.len(),
+        events.len(),
+        if kinds.is_empty() { String::new() } else { format!(" ({})", kinds.join(", ")) },
+        if calls.is_empty() { String::new() } else { format!("; reads: {}", calls.join(", ")) }
+    )
+}
+
+/// The side paths' verdicts, counted.
+fn describe_sidepaths(a: &mmom::graph::Assessment) -> String {
+    let mut by: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    for p in &a.pieces {
+        *by.entry(p.verdict.name()).or_default() += 1;
+    }
+    let v: Vec<String> = by.iter().map(|(k, n)| format!("{n} {k}")).collect();
+    format!("{} (organelle depth {:.0}, nuclear {:.0})", if v.is_empty() { "none".to_string() } else { v.join(", ") }, a.organelle, a.depth)
+}
+
+/// `mmom graph`: an organelle's graph read against its assembled sequence and the reads.
+fn graph(a: &GraphArgs) -> mmom::Result<()> {
+    let r = a.reads.reads().ok_or_else(|| mmom::Error::Invalid("give the reads: --kmers TABLE, or --reads FILE".into()))?;
+    let prov = mmio::provenance!()
+        .args(std::env::args_os().skip(1))
+        .off(a.no_provenance)
+        .input(&a.gfa)
+        .input(&a.assembled)
+        .inputs(a.plastid.iter())
+        .inputs(a.nuclear.iter())
+        .inputs(r.paths());
+    let t = Instant::now();
+    let name = mmom::compartment::canonical(&a.name);
+    // the sequences: with a nuclear assembly, as a scan reads them
+    let comps;
+    let (org, plastid);
+    // the graph, the genomes its k-mers' copies are counted in, and which of them are the nucleus and the plastid
+    type Genomes<'a> = Vec<(&'a mmat::Genome, &'a [bool])>;
+    let (mut g, genomes, nuclear, pt): (mmom::graph::Graph, Genomes, Option<usize>, Option<usize>);
+    if let Some(nuc) = &a.nuclear {
+        let mut i = Inputs::new(nuc);
+        i.organelles.push((name.clone(), a.assembled.clone()));
+        if let Some(p) = &a.plastid {
+            i.organelles.push(("plastid".into(), p.clone()));
+        }
+        i.linear = a.linear.clone();
+        comps = Compartments::read(&i, a.threads)?;
+        eprintln!("mmom: {} ({:.1} s)", describe(&comps), t.elapsed().as_secs_f64());
+        let c = comps.find(&name).expect("the organelle file's compartment");
+        g = mmom::graph::Graph::read(&a.gfa, &comps, c)?;
+        if let Some(d) = a.graph_depth {
+            g.set_depth(d);
+        }
+        genomes = comps.list.iter().map(|c| (&c.genome, &c.circular[..])).collect();
+        nuclear = Some(0);
+        pt = comps.find("plastid");
+    } else {
+        let circ = |gn: &mmat::Genome| -> Vec<bool> { (0..gn.len()).map(|s| !a.linear.iter().any(|l| l == gn.name(s))).collect() };
+        let o = mmom::graph::read_sequences(&a.assembled, a.threads)?;
+        let oc = circ(&o);
+        org = (o, oc);
+        plastid = match &a.plastid {
+            Some(p) => {
+                let x = mmom::graph::read_sequences(p, a.threads)?;
+                let c = circ(&x);
+                Some((x, c))
+            }
+            None => None,
+        };
+        g = mmom::graph::Graph::read_on(&a.gfa, &org.0, &org.1, 0)?;
+        if let Some(d) = a.graph_depth {
+            g.set_depth(d);
+        }
+        let mut v: Vec<(&mmat::Genome, &[bool])> = vec![(&org.0, &org.1[..])];
+        if let Some(p) = &plastid {
+            v.push((&p.0, &p.1[..]));
+        }
+        genomes = v;
+        nuclear = None;
+        pt = plastid.as_ref().map(|_| 1);
+    }
+    eprintln!("mmom: {} ({:.1} s)", describe_graph(&name, &g), t.elapsed().as_secs_f64());
+    let t = Instant::now();
+    let (k, depth, profiles) = mmom::reads::profiles(&r, &genomes, &|k| g.windows(k), a.threads)?;
+    let assessed = g.assess(&profiles, k, depth.both, nuclear, pt);
+    eprintln!(
+        "mmom: reads (k {k}, nuclear depth {:.0} from the {}): side paths: {} ({:.1} s)",
+        depth.both,
+        depth.from,
+        describe_sidepaths(&assessed),
+        t.elapsed().as_secs_f64()
+    );
+    let seq_names: Vec<String> = (0..genomes[g.comp].0.len()).map(|s| genomes[g.comp].0.name(s).to_string()).collect();
+    std::fs::create_dir_all(&a.out).map_err(|e| mmom::Error::Output { path: a.out.clone(), source: e })?;
+    let graphs = [g];
+    let evidence = [Some(assessed)];
+    let nm = |_: &mmom::graph::Graph| name.clone();
+    let sq = |_: &mmom::graph::Graph, s: usize| seq_names[s].clone();
+    type Writer<'a> = &'a dyn Fn(&mut dyn std::io::Write) -> std::io::Result<()>;
+    let tables: [(&str, Writer); 3] = [
+        ("graph.tsv", &|w| mmom::output::graph_segments(w, &graphs, &nm, &sq)),
+        ("links.tsv", &|w| mmom::output::links(w, &graphs, &nm, &sq)),
+        ("sidepaths.tsv", &|w| mmom::output::sidepaths(w, &graphs, &evidence, &nm)),
+    ];
+    for (file, f) in tables {
+        let path = a.out.join(file);
+        let err = |e| mmom::Error::Output { path: path.clone(), source: e };
+        let mut w = std::io::BufWriter::new(std::fs::File::create(&path).map_err(err)?);
+        if prov.wanted(Some(&path)) {
+            prov.write_table(&mut w).map_err(err)?;
+        }
+        f(&mut w).and_then(|_| std::io::Write::flush(&mut w)).map_err(err)?;
+    }
+    eprintln!("mmom: wrote 3 files to {}", a.out.display());
     Ok(())
 }
 
@@ -758,6 +994,9 @@ fn simulate(a: &SimulateArgs) -> mmom::Result<()> {
     if sim.relative.is_some() {
         write("relative.fa", &|w| mmom::simulate::write_relative(w, &comps, &sim))?;
     }
+    if sim.planted.iter().any(|p| p.kind == mmom::simulate::Kind::NumtMtptIsoform) {
+        write("mito.gfa", &|w| mmom::simulate::write_graph(w, &comps, &sim).map(|_| ()))?;
+    }
     let haps = match a.reads {
         Some(depth) => {
             let mut rp = mmom::simulate::ReadPlan::default();
@@ -769,6 +1008,7 @@ fn simulate(a: &SimulateArgs) -> mmom::Result<()> {
             rp.het = a.het;
             rp.one = a.one_haplotype;
             rp.unread = a.unread;
+            rp.isoform = a.isoform_depth;
             let t = Instant::now();
             let haps = mmom::simulate::haplotypes(&comps, &sim, &rp, a.seed)?;
             let made = std::cell::Cell::new((0, 0));
@@ -814,6 +1054,7 @@ fn main() -> ExitCode {
         Cmd::Relative(a) => relative(a),
         Cmd::Reads(a) => reads(a),
         Cmd::Check(a) => check(a),
+        Cmd::Graph(a) => graph(a),
         Cmd::Simulate(a) => simulate(a),
     };
     match r {

@@ -35,7 +35,11 @@
 //! Later stages give which way each piece moved ([`direction`]: genes,
 //! extent, copy number, a relative's genome) and whether the reads hold each
 //! event's joins ([`reads`]: a k-mer table of the reads, or the reads; no read
-//! mapped). See the repository's `docs/scope.pdf`.
+//! mapped). With an organelle's assembly graph ([`graph`]), the junction line
+//! reads the isoforms the assembled sequence leaves out, and the graph's
+//! low-depth side paths are tested against the reads; [`chain`] reads the
+//! joins inside events of plastid DNA carried in mitochondrial DNA. See the
+//! repository's `docs/scope.pdf`.
 //!
 //! ```no_run
 //! let mut inputs = mmom::Inputs::new("genome.fa.gz");
@@ -54,12 +58,14 @@
 //! same at any thread count; the library prints nothing.
 #![warn(missing_docs)]
 
+pub mod chain;
 pub mod compartment;
 pub mod direction;
 pub mod error;
 pub mod event;
 pub mod fold;
 pub mod genes;
+pub mod graph;
 pub mod output;
 pub mod reads;
 pub mod relative;
@@ -168,12 +174,31 @@ pub struct Run {
     pub relatives: Vec<relative::Compared>,
     /// What the reads say of the events' joins ([`reads::gather`]), with reads.
     pub reads: Option<reads::Evidence>,
+    /// The organelles' assembly graphs ([`Inputs::graphs`]).
+    pub graphs: Vec<graph::Graph>,
+    /// The joins inside events of mitochondrial and plastid DNA
+    /// ([`chain::find`]), with graphs or [`Inputs::chains`].
+    pub chains: Option<Vec<chain::Chain>>,
+    /// Per graph, what the reads say of its low pieces ([`graph::Graph::assess`]), with reads.
+    pub sidepaths: Vec<Option<graph::Assessment>>,
 }
 
 impl Run {
     /// A run from its parts (for callers that time the stages themselves).
     pub fn new(compartments: Compartments, folds: Folds, matches: Vec<Match>, genes: Vec<Gene>, events: Vec<Event>) -> Run {
-        Run { compartments, folds, matches, genes, events, rate: None, relatives: Vec::new(), reads: None }
+        Run {
+            compartments,
+            folds,
+            matches,
+            genes,
+            events,
+            rate: None,
+            relatives: Vec::new(),
+            reads: None,
+            graphs: Vec::new(),
+            chains: None,
+            sidepaths: Vec::new(),
+        }
     }
 }
 
@@ -181,6 +206,7 @@ impl Run {
 /// forms events.
 pub fn scan(inputs: &Inputs, opts: &Options) -> Result<Run> {
     let compartments = Compartments::read(inputs, opts.threads)?;
+    let graphs = read_graphs(&compartments, inputs)?;
     let folds = fold::find(&compartments, opts)?;
     let (genes, _) = genes::call(&compartments, &inputs.genes, opts)?;
     let mut matches = search::find(&compartments, opts)?;
@@ -191,14 +217,84 @@ pub fn scan(inputs: &Inputs, opts: &Options) -> Result<Run> {
     direction::split_two_way(&compartments, &folds, &mut matches, &genes, &mut events, opts);
     let mut relatives = inputs.relatives.iter().map(|r| relative::compare(&compartments, &matches, &events, r, opts)).collect::<Result<Vec<_>>>()?;
     let votes = relative::votes(&compartments, &events, &relatives);
-    direction::assign_with(&compartments, &folds, &matches, &genes, &mut events, &votes, opts);
+    let joins = joins(&graphs);
+    direction::assign_full(&compartments, &folds, &matches, &genes, &mut events, &votes, &joins, opts);
     for c in &mut relatives {
         c.fit(&compartments, &events);
     }
     let rate = opts.rate.or_else(|| relatives.iter().find_map(|c| c.implied_rate()));
-    let reads = match &inputs.reads {
-        Some(r) => Some(reads::gather(&compartments, &matches, &events, r, opts.threads)?),
-        None => None,
+    let mut chains = (inputs.chains || !graphs.is_empty()).then(|| chain::find(&compartments, &matches, &events, &joins, opts));
+    let (reads, sidepaths) = match &inputs.reads {
+        Some(r) => {
+            let (ev, s) = evidence(&compartments, &matches, &events, r, &graphs, chains.as_deref_mut(), opts.threads)?;
+            (Some(ev), s)
+        }
+        None => (None, vec![None; graphs.len()]),
     };
-    Ok(Run { compartments, folds, matches, genes, events, rate, relatives, reads })
+    Ok(Run { compartments, folds, matches, genes, events, rate, relatives, reads, graphs, chains, sidepaths })
+}
+
+/// Reads the organelles' assembly graphs ([`Inputs::graphs`]) against their
+/// compartments.
+pub fn read_graphs(comps: &Compartments, inputs: &Inputs) -> Result<Vec<graph::Graph>> {
+    inputs
+        .graphs
+        .iter()
+        .map(|(name, path)| {
+            let n = compartment::canonical(name);
+            match comps.find(&n) {
+                Some(c) if !comps.list[c].is_nuclear() => graph::Graph::read(path, comps, c),
+                _ => Err(Error::Invalid(format!("--graph {name}={}: the assembly has no organelle {n}", path.display()))),
+            }
+        })
+        .collect()
+}
+
+/// Every graph's isoform joins, for the junction line ([`direction::assign_full`]).
+pub fn joins(graphs: &[graph::Graph]) -> Vec<graph::Join> {
+    graphs.iter().flat_map(|g| g.joins.iter().cloned()).collect()
+}
+
+/// The read evidence: [`reads::gather`], and in the same pass over the reads
+/// the `chains`' joins ([`chain::assess`], which sets theirs) and each
+/// graph's low pieces ([`graph::Graph::assess`]). Without graphs or chains,
+/// [`reads::gather`] alone.
+pub fn evidence(
+    comps: &Compartments,
+    matches: &[Match],
+    events: &[Event],
+    r: &reads::Reads,
+    graphs: &[graph::Graph],
+    chains: Option<&mut [chain::Chain]>,
+    threads: usize,
+) -> Result<(reads::Evidence, Vec<Option<graph::Assessment>>)> {
+    if graphs.is_empty() && chains.is_none() {
+        return Ok((reads::gather(comps, matches, events, r, threads)?, Vec::new()));
+    }
+    let k = reads::k_of(r)?;
+    let mut windows = match &chains {
+        Some(c) => chain::windows(comps, events, c, k),
+        None => Vec::new(),
+    };
+    let n_chain = windows.len();
+    let mut sizes = Vec::new();
+    for g in graphs {
+        let w = g.windows(k);
+        sizes.push(w.len());
+        windows.extend(w);
+    }
+    let (ev, profiles) = reads::gather_with(comps, matches, events, r, threads, &windows)?;
+    let (cp, mut rest) = profiles.split_at(n_chain);
+    if let Some(c) = chains {
+        chain::assess(comps, c, cp, k, ev.depth.both);
+    }
+    let nuclear = comps.list.iter().position(|c| c.is_nuclear());
+    let plastid = comps.find("plastid");
+    let mut sidepaths = Vec::new();
+    for (g, n) in graphs.iter().zip(sizes) {
+        let (p, more) = rest.split_at(n);
+        rest = more;
+        sidepaths.push(Some(g.assess(p, k, ev.depth.both, nuclear, plastid)));
+    }
+    Ok((ev, sidepaths))
 }

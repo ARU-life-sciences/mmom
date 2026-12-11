@@ -5,9 +5,9 @@ My minimal organelle mapper: DNA shared between the nuclear, mitochondrial and p
 searches, mmft reads the sequences, mm-io writes a provenance line into every table.
 
 mmom replaces onsm 0.1, which called minimap2 and samtools. The plan, and the pilot it rests on,
-are in `docs/scope.pdf`. Stages 1 to 3 are here: compartments, organelle repeats, the search,
-events, genes, which way each event's DNA moved, and whether the reads hold each event's joins.
-Chains through the organelle graphs come next.
+are in `docs/scope.pdf`. Stages 1 to 4 are here: compartments, organelle repeats, the search,
+events, genes, which way each event's DNA moved, whether the reads hold each event's joins, and
+chains through the organelles' assembly graphs.
 
 ## Use
 
@@ -226,6 +226,59 @@ edge). The read step takes 5 to 135 s on one core, mostly reading the table's pa
 counting from Arabidopsis's 10.3 GB HiFi BAM instead takes 139 s on 4 threads and gives the same
 counts.
 
+## Chains and organelle graphs
+
+```
+mmom scan GENOME.fa.gz -o OUT/ --db DIR --graph mito=asm.mito.gfa [--kmers TABLE.ktab]
+mmom scan GENOME.fa.gz -o OUT/ --db DIR --chains --kmers TABLE.ktab      (chains, no graph)
+mmom graph asm.mito.gfa --assembled asm.mito.ctg.fasta --kmers TABLE.ktab -o OUT/
+           [--plastid PT.fa] [--nuclear GENOME.fa.gz] [--graph-depth D]  (no nuclear assembly needed)
+```
+
+Plastid DNA can reach the nucleus through the mitochondrion: an MTPT carried into the nucleus with
+the mitochondrial DNA around it, a NUMT+MTPT. The junction line of the direction stage says so
+when a nuclear event's mitochondrial piece runs across the end of a plastid stretch in the
+mitogenome. A plant mitogenome recombines across its repeats, though, and the assembled sequence
+is one of its forms: the join a nuclear insert carries may be one of another. `--graph NAME=FILE`
+reads the organelle's assembly graph (GFA 1 as oatk, MitoHiFi or hifiasm write it, through
+gfatk 0.9) and places each segment exactly on the assembled sequence, on either strand and over
+the origin. A link whose segments follow one another there is `assembled`; one whose segments are
+both placed, but never one after the other, is an `isoform` join, leaving the assembled sequence
+at one place and going on at another; one from the end of a linear sequence to the start of one
+is `open`, a join the contigs leave open (read as an isoform's); one touching a segment off the
+assembled sequence is `unplaced`. The junction line then also accepts two mitochondrial pieces one after the other on
+the host whose ends meet an isoform join (within `--min-len` bases), with a plastid stretch of the
+mitochondrion reaching it; the vote reads `junction mito:SEQ:POS isoform u8+>u10- of E12`, and the
+plastid is routed through the mitochondrion (`plastid>mito>nuclear`).
+
+Inside an event of mitochondrial and plastid DNA, each place where a plastid stretch meets
+mitochondrial DNA is an internal join (`chains.tsv`, with `--graph` or `--chains`). If the chain
+was carried as a unit, the mitochondrion holds the same join: one alignment runs across it
+(`assembled`), an isoform of the graph puts the two mitochondrial pieces together (`isoform`), or
+nothing assembled does (`unassembled`); `no_mtpt` when the mitochondrion has no piece on the
+plastid side. With reads, the k-mers crossing the join on the nucleus must be there (else
+`unsupported`, the assembly's making), and the mitochondrion's would-be join (its bases each side,
+the join put where the host agrees best with both pieces) is counted too: read above the
+nucleus's share it is `organelle_reads` (a molecule the assembly and graph lack holds it), at the
+nucleus's depth only `nuclear_level`, and absent `absent` (two inserts side by side, or a join the
+mitochondrion has since lost). The reads give no direction vote.
+
+A graph's segments below 0.2 of its depth (the length-weighted median of the segments on the
+assembled sequence, or `--graph-depth`) are low; low segments linked to one another make a piece,
+a side path when it is linked to the rest of the graph and at most 30 kb (as
+plant_organellar_database's `qc_basic_stats` defines them). A side path is a minor form of the
+organelle or a nuclear copy (a NUMT) the assembler took in. With reads, each piece's own k-mers
+(those of no segment at the graph's depth) and the k-mers crossing each of its joins to the rest
+of the graph, at the first base where it departs, are counted (`sidepaths.tsv`): `nuclear_copy`
+at the nucleus's depth and held by the nuclear assembly, `nuclear_depth` at that depth without it
+(or with no nuclear assembly), `minor_organelle` above it but under half the organelle's depth,
+`organelle` at half or more, `plastid_copy` for plastid k-mers, `low`, `absent` (its k-mers or
+every join missing from the reads: the graph made it), `shared` (no k-mer of its own: it differs
+from the main paths only in how it joins sequence they hold, across a repeat longer than k, which
+k-mers can't test). `mmom
+graph` does this for a graph alone, its assembled sequence and a k-mer table, with the nuclear
+depth from the table's histogram.
+
 ## Outputs
 
 All coordinates are 0-based and half-open (as BED). Each table starts with a `#mm {...}`
@@ -244,6 +297,10 @@ provenance line (leave it out with `--no-provenance`).
 | `ages.tsv` | class and divergence bin: events and host bases, the bin in years with a rate, and with relatives in units of the split and on which side of each split it lies |
 | `relative.tsv` | event and relative (with `--relative`): the host site's state there, the other side tested and its state, the call (`DONOR>RECIPIENT` after the split, `older`, or `-`), divergence, age in splits, and in years when dated |
 | `junctions.tsv` | junction tested (with `--kmers` or `--reads`): event, side (`host`, `other`), compartment, sequence, end, breakpoint and how far it moved past the alignment, crossing k-mers counted and missing, the crossing, flank and insert k-mers' median counts, the crossing k-mers' copies in this compartment and the count copies elsewhere should give, the depth, crossing over depth, where the counts step, the call, and the event's support |
+| `chains.tsv` | join inside a nuclear event of mitochondrial and plastid DNA (with `--graph` or `--chains`): event, class, grade, the join on the host, the plastid's side, what the mitochondrion holds of it, the isoform's link, the would-be mitochondrial join (`seq:pos:strand` out and in), then with reads the crossing k-mers on the nucleus (counted, missing, median count, copies in the nucleus and the mitochondrion), the same across the mitochondrion's would-be join, the depth and the call |
+| `graph.tsv` | segment of each graph (with `--graph`): length, depth from its tags and over the graph's, low, its piece, where it lies on the assembled sequence |
+| `links.tsv` | link of each graph: overlap, `assembled`, `isoform`, `open` or `unplaced`, whether the assembled sequence holds the overlap twice, and an isoform's out and in places |
+| `sidepaths.tsv` | low piece of each graph: segments, bases, depth and ratio, embedded (a side path), bases on the assembled sequence, links to the rest; with reads its own k-mers, their median count, the organelle's and nucleus's depths, the shares in the nuclear assembly and the plastid, joins tested and unsupported, the verdict |
 | `reads.tsv` | the reads: table or files, k, where the depth came from and the histogram's peaks, the depth over both haplotypes and on one, each organelle's depth, events and junctions tested, junctions by call and events by support |
 | `state.tsv` | not a table: what `mmom relative` and `mmom reads` need (the scan's arguments and directory, the compartments' fingerprints, the search's alignments and the gene calls) |
 | `relatives.tsv` | relative: its file and date, organelles compared, nuclear bases aligned, nuclear sites in each state, calls each way, the anchors' divergence, the split on the events' clock with its interval, the rate it implies |
@@ -266,6 +323,13 @@ misassembly would be; `truth.tsv`'s `reads` column says which (`both`, `one`, `n
 come from a random stream of their own, so the assembly and its truth are the same with them or
 without. `bench/simulate/` scans the result and scores recall and class by kind, length and
 identity (see its README).
+
+`--kinds numt+mtpt-isoform` (not planted by default) copies a planted MTPT exactly, without the
+mitochondrial DNA around it, followed by a mitochondrial stretch from elsewhere: the join it
+carries is a recombination isoform's, which the assembled mitogenome lacks. It also writes the
+mitochondrion's graph with that isoform's links (`mito.gfa`, for `scan --graph`), and with
+`--reads` reads of each isoform's join at a share of the organelle's depth (`--isoform-depth`,
+0.25).
 
 `--split-identity 95` also makes a relative's genome (`relative.fa`): transfers at or below 95%
 identity are planted before the split (`--before`, the share of each kind, 0.5), so in both genomes,

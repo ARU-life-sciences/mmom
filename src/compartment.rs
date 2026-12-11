@@ -36,6 +36,13 @@ pub struct Inputs {
     pub relatives: Vec<crate::relative::Relative>,
     /// Reads to test each event's joins with ([`crate::reads`]).
     pub reads: Option<crate::reads::Reads>,
+    /// Organelles' assembly graphs (GFA), as (compartment, file)
+    /// ([`crate::graph`]): the junction line reads their isoforms, and their
+    /// low-depth side paths are tested against the reads.
+    pub graphs: Vec<(String, PathBuf)>,
+    /// Find the joins inside events of mitochondrial and plastid DNA
+    /// ([`crate::chain`]) even without graphs.
+    pub chains: bool,
 }
 
 impl Inputs {

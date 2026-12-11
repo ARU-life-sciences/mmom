@@ -62,7 +62,222 @@ pub fn write_all(run: &Run, dir: &Path, prov: &Provenance) -> Result<Vec<PathBuf
         file("junctions.tsv", &|w| junctions(w, c, &run.events, ev))?;
         file("reads.tsv", &|w| reads(w, c, &run.events, ev))?;
     }
+    if let Some(ch) = &run.chains {
+        file("chains.tsv", &|w| chains(w, c, &run.events, ch))?;
+    }
+    if !run.graphs.is_empty() {
+        let name = |g: &crate::graph::Graph| c.list[g.comp].name.clone();
+        let seq = |g: &crate::graph::Graph, s: usize| c.seq_name(g.comp, s).to_string();
+        file("graph.tsv", &|w| graph_segments(w, &run.graphs, &name, &seq))?;
+        file("links.tsv", &|w| links(w, &run.graphs, &name, &seq))?;
+        file("sidepaths.tsv", &|w| sidepaths(w, &run.graphs, &run.sidepaths, &name))?;
+    }
     Ok(written)
+}
+
+/// A walk's place on a sequence, as `seq:pos:+` (or `-` walking down it).
+fn point(seq: &str, p: crate::graph::Point) -> String {
+    format!("{seq}:{}:{}", p.pos, if p.forward { '+' } else { '-' })
+}
+
+/// `chains.tsv`: one row per join inside a nuclear event of mitochondrial
+/// and plastid DNA ([`crate::chain`]): the event, its class and grade, the
+/// join on the host (`seq`, `pos`), the side the plastid stretch is on
+/// (`plastid`: `before` or `after` the join on the host), what the
+/// mitochondrion holds of it (`mito_join`: `assembled`, `isoform`,
+/// `unassembled` or `no_mtpt`; the isoform's link; where the would-be
+/// mitochondrial join leaves the mitochondrion and goes on, `seq:pos:strand`
+/// walking the host forward), then with reads: across the nucleus's join
+/// the k-mers crossing it, those absent from the reads, their median count
+/// and median copies in the nucleus and in the mitochondrion; the same
+/// across the mitochondrion's would-be join (`mito_*`); the nuclear depth;
+/// and the call.
+pub fn chains(w: &mut dyn Write, c: &Compartments, evs: &[Event], chains: &[crate::chain::Chain]) -> std::io::Result<()> {
+    use crate::chain::OrganelleJoin;
+    writeln!(
+        w,
+        "event\tclass\tgrade\tseq\tpos\tplastid\tmito_join\tisoform\tmito_out\tmito_into\tcrossing\tmissing\tcross\tnuclear_copies\tmito_copies\tmito_crossing\tmito_missing\tmito_cross\tmito_nuclear_copies\tdepth\tcall"
+    )?;
+    let mt = c.find("mito");
+    for ch in chains {
+        let e = &evs[ch.event];
+        let (out, into) = match (ch.mito, mt) {
+            (Some((a, b)), Some(mt)) => (point(c.seq_name(mt, a.seq), a), point(c.seq_name(mt, b.seq), b)),
+            _ => ("-".into(), "-".into()),
+        };
+        let isoform = match &ch.join {
+            OrganelleJoin::Isoform(l) => l.as_str(),
+            _ => "-",
+        };
+        let reads = match &ch.reads {
+            None => ["-"; 10].map(String::from).join("\t"),
+            Some(r) => {
+                let n = &r.nuclear;
+                let o = |f: &dyn Fn(&crate::chain::Counts) -> String| r.organelle.as_ref().map_or("-".to_string(), f);
+                [
+                    n.crossing.to_string(),
+                    n.missing.to_string(),
+                    opt1(n.cross),
+                    opt1(n.copies.0),
+                    opt1(n.copies.1),
+                    o(&|x| x.crossing.to_string()),
+                    o(&|x| x.missing.to_string()),
+                    o(&|x| opt1(x.cross)),
+                    o(&|x| opt1(x.copies.0)),
+                    format!("{:.1}", r.depth),
+                ]
+                .join("\t")
+            }
+        };
+        writeln!(
+            w,
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            e.id,
+            e.direction.class(c),
+            e.direction.grade.name(),
+            c.seq_name(e.host, e.seq),
+            ch.pos,
+            if ch.plastid_before { "before" } else { "after" },
+            ch.join.name(),
+            isoform,
+            out,
+            into,
+            reads,
+            ch.reads.as_ref().map_or("-", |r| r.call.name()),
+        )?;
+    }
+    Ok(())
+}
+
+/// `graph.tsv`: one row per segment of each organelle graph
+/// ([`crate::graph`]): the compartment, the segment, its length and depth
+/// (from its tags), its depth over the graph's, whether it is low, its low
+/// piece (`P1`, ... in the graph's order), and where it lies on the
+/// assembled sequence (`seq:start-end:strand`, `;`-separated; `-` off it).
+pub fn graph_segments(
+    w: &mut dyn Write,
+    graphs: &[crate::graph::Graph],
+    name: &dyn Fn(&crate::graph::Graph) -> String,
+    seq: &dyn Fn(&crate::graph::Graph, usize) -> String,
+) -> std::io::Result<()> {
+    writeln!(w, "compartment\tsegment\tlength\tdepth\tratio\tlow\tpiece\tplaced")?;
+    for g in graphs {
+        for s in &g.segments {
+            let placed: Vec<String> =
+                s.placements.iter().map(|p| format!("{}:{}-{}:{}", seq(g, p.seq), p.start, p.end, if p.reverse { '-' } else { '+' })).collect();
+            writeln!(
+                w,
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                name(g),
+                s.name,
+                s.seq.len(),
+                opt1(s.depth),
+                s.depth.zip(g.depth).filter(|x| x.1 > 0.0).map_or("-".to_string(), |(d, m)| format!("{:.3}", d / m)),
+                s.low,
+                s.piece.map_or("-".to_string(), |p| format!("P{}", p + 1)),
+                if placed.is_empty() { "-".to_string() } else { placed.join(";") },
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// `links.tsv`: one row per link of each organelle graph ([`crate::graph`]):
+/// the compartment, the link (`u8+>u10-`), its overlap, what it is to the
+/// assembled sequence (`assembled`, `isoform`, `open` or `unplaced`),
+/// whether the assembled sequence holds its overlap twice (`doubled`), and
+/// for an isoform or open join where the walk leaves the assembled sequence
+/// and where it goes on
+/// (`seq:pos:strand`, `;`-separated for each pair of its segments' places).
+pub fn links(
+    w: &mut dyn Write,
+    graphs: &[crate::graph::Graph],
+    name: &dyn Fn(&crate::graph::Graph) -> String,
+    seq: &dyn Fn(&crate::graph::Graph, usize) -> String,
+) -> std::io::Result<()> {
+    writeln!(w, "compartment\tlink\toverlap\tkind\tdoubled\tout\tinto")?;
+    for g in graphs {
+        for (i, l) in g.links.iter().enumerate() {
+            let joins: Vec<&crate::graph::Join> = g.joins.iter().filter(|j| j.link == i).collect();
+            let places = |f: &dyn Fn(&crate::graph::Join) -> String| {
+                if joins.is_empty() { "-".to_string() } else { joins.iter().map(|j| f(j)).collect::<Vec<_>>().join(";") }
+            };
+            writeln!(
+                w,
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                name(g),
+                g.label(i),
+                l.overlap,
+                l.kind.name(),
+                l.doubled,
+                places(&|j| point(&seq(g, j.out.seq), j.out)),
+                places(&|j| point(&seq(g, j.into.seq), j.into)),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// `sidepaths.tsv`: one row per low piece of each organelle graph
+/// ([`crate::graph`]): the compartment, the piece, its segments, bases,
+/// depth (from the tags) and its share of the graph's, whether it is a side
+/// path (`embedded`), its bases on the assembled sequence and its links to
+/// the rest of the graph; then with reads: its own k-mers (in no segment at
+/// the graph's depth), their median count, the organelle's and the nucleus's
+/// depths in the reads, the shares of its k-mers in the nuclear assembly and
+/// in the plastid (`-` without them), its joins tested and those with a
+/// quarter or more of their crossing k-mers absent from the reads, and the
+/// verdict ([`crate::graph::Verdict`]; `untested` without reads).
+pub fn sidepaths(
+    w: &mut dyn Write,
+    graphs: &[crate::graph::Graph],
+    evidence: &[Option<crate::graph::Assessment>],
+    name: &dyn Fn(&crate::graph::Graph) -> String,
+) -> std::io::Result<()> {
+    writeln!(
+        w,
+        "compartment\tpiece\tsegments\tbp\tdepth\tratio\tembedded\tplaced_bp\tlinks\tkmers\tread_depth\torganelle_depth\tnuclear_depth\tnuclear_share\tplastid_share\tjoins\tunsupported\tverdict"
+    )?;
+    for (gi, g) in graphs.iter().enumerate() {
+        let a = evidence.get(gi).and_then(|x| x.as_ref());
+        for (i, p) in g.pieces.iter().enumerate() {
+            let segs: Vec<&str> = p.segments.iter().map(|&s| g.segments[s].name.as_str()).collect();
+            let reads = match a {
+                None => format!("{}\tuntested", ["-"; 8].join("\t")),
+                Some(a) => {
+                    let e = &a.pieces[i];
+                    let share = |x: Option<f64>| x.map_or("-".to_string(), |v| format!("{v:.3}"));
+                    format!(
+                        "{}\t{}\t{:.1}\t{:.1}\t{}\t{}\t{}\t{}\t{}",
+                        e.kmers,
+                        opt1(e.read_depth),
+                        a.organelle,
+                        a.depth,
+                        share(e.nuclear_share),
+                        share(e.plastid_share),
+                        e.joins,
+                        e.unsupported,
+                        e.verdict.name()
+                    )
+                }
+            };
+            writeln!(
+                w,
+                "{}\tP{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                name(g),
+                i + 1,
+                segs.join(","),
+                p.bp,
+                opt1(p.depth),
+                p.depth.zip(g.depth).filter(|x| x.1 > 0.0).map_or("-".to_string(), |(d, m)| format!("{:.3}", d / m)),
+                p.embedded,
+                p.placed_bp,
+                p.boundary.len(),
+                reads,
+            )?;
+        }
+    }
+    Ok(())
 }
 
 /// `compartments.tsv`: one row per sequence: compartment, sequence, length,
