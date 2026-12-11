@@ -34,6 +34,8 @@ pub struct Inputs {
     pub genes: Vec<(String, PathBuf)>,
     /// Relatives' genomes to compare each event with ([`crate::relative`]).
     pub relatives: Vec<crate::relative::Relative>,
+    /// Reads to test each event's joins with ([`crate::reads`]).
+    pub reads: Option<crate::reads::Reads>,
 }
 
 impl Inputs {

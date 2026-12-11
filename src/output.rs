@@ -20,8 +20,9 @@ use crate::{Compartments, Error, Event, Gene, Match, Result, Run};
 /// Writes every table of `run` into `dir` (created if missing):
 /// `compartments.tsv`, `repeats.tsv`, `genes.tsv` (when genes were called),
 /// `hits.tsv`, `events.tsv`, `events.HOST.bed` for each host compartment with
-/// events, `summary.tsv`, `classes.tsv`, `ages.tsv`, and with relatives
-/// `relative.tsv` and `relatives.tsv`. Returns the paths written.
+/// events, `summary.tsv`, `classes.tsv`, `ages.tsv`, with relatives
+/// `relative.tsv` and `relatives.tsv`, and with reads `junctions.tsv` and
+/// `reads.tsv`. Returns the paths written.
 pub fn write_all(run: &Run, dir: &Path, prov: &Provenance) -> Result<Vec<PathBuf>> {
     std::fs::create_dir_all(dir).map_err(|e| Error::Output { path: dir.into(), source: e })?;
     let mut written = Vec::new();
@@ -56,6 +57,10 @@ pub fn write_all(run: &Run, dir: &Path, prov: &Provenance) -> Result<Vec<PathBuf
     if !run.relatives.is_empty() {
         file("relative.tsv", &|w| relative(w, c, &run.events, &run.relatives))?;
         file("relatives.tsv", &|w| relatives(w, c, &run.events, &run.relatives))?;
+    }
+    if let Some(ev) = &run.reads {
+        file("junctions.tsv", &|w| junctions(w, c, &run.events, ev))?;
+        file("reads.tsv", &|w| reads(w, c, &run.events, ev))?;
     }
     Ok(written)
 }
@@ -559,4 +564,108 @@ pub fn relatives(w: &mut dyn Write, c: &Compartments, evs: &[Event], rel: &[crat
         )?;
     }
     Ok(())
+}
+
+/// A count or median, to one decimal, or `-`.
+fn opt1(x: Option<f64>) -> String {
+    x.map_or("-".to_string(), |v| format!("{v:.1}"))
+}
+
+/// `junctions.tsv`: one row per junction tested ([`crate::reads`]): the
+/// event, the side (`host`, or `other` for a piece's ends in the other
+/// compartment), its compartment, sequence and end (`left`, `right`), the
+/// breakpoint (the join lies before this base, 0-based) and the bases it moved
+/// past the alignment's end; the crossing k-mers counted and how many the
+/// reads lack, their median read count (`cross`), the flank's and the
+/// insert's median counts, the crossing k-mers' median copies in this
+/// compartment and the count their copies in other compartments should give
+/// (`elsewhere`), the depth the call is made against (the nucleus's over both
+/// haplotypes, or the organelle's) and `cross` over it, where the counts
+/// step (bases from the breakpoint), the call, and the event's support.
+pub fn junctions(w: &mut dyn Write, c: &Compartments, evs: &[Event], ev: &crate::reads::Evidence) -> std::io::Result<()> {
+    writeln!(
+        w,
+        "event\tside\tcomp\tseq\tend\tbreakpoint\tmoved\tcrossing\tmissing\tcross\tflank\tinsert\tcopies\telsewhere\tdepth\tcross_depth\tstep\tcall\tsupport"
+    )?;
+    for j in &ev.junctions {
+        writeln!(
+            w,
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.1}\t{}\t{}\t{}\t{}",
+            evs[j.event].id,
+            j.on.name(),
+            c.list[j.comp].name,
+            c.seq_name(j.comp, j.seq),
+            j.end.name(),
+            j.at,
+            j.moved,
+            j.crossing,
+            j.missing,
+            opt1(j.cross),
+            opt1(j.flank),
+            opt1(j.insert),
+            opt1(j.copies),
+            opt1(j.elsewhere),
+            j.depth,
+            j.cross.filter(|_| j.depth > 0.0).map_or("-".to_string(), |x| format!("{:.2}", x / j.depth)),
+            j.step.map_or("-".to_string(), |s| s.to_string()),
+            j.call.name(),
+            ev.support[j.event].name(),
+        )?;
+    }
+    Ok(())
+}
+
+/// `reads.tsv`: one row for the reads ([`crate::reads`]): the source
+/// (`table` or `reads`) and its files, k, where the nuclear depth came from
+/// (`histogram`, `sample` or `given`) with the peaks found
+/// (`count:relative height`), the depth over both haplotypes and on one,
+/// each organelle's depth, the events and junctions tested, the junctions
+/// by call and the events by support.
+pub fn reads(w: &mut dyn Write, c: &Compartments, evs: &[Event], ev: &crate::reads::Evidence) -> std::io::Result<()> {
+    use crate::reads::{Call, Source, Support};
+    writeln!(
+        w,
+        "source\tpath\tk\tdepth_from\tpeaks\tdepth_both\tdepth_one\torganelle_depth\tevents\tevents_tested\tjunctions\tcalls\tsupport"
+    )?;
+    let (source, path) = match &ev.reads.source {
+        Source::Table(p) => ("table", p.display().to_string()),
+        Source::Reads(v) => ("reads", v.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(",")),
+    };
+    let peaks: Vec<String> = ev.depth.peaks.iter().map(|(x, h)| format!("{x}:{h:.2}")).collect();
+    let orgs: Vec<String> = ev
+        .organelle_depth
+        .iter()
+        .enumerate()
+        .filter_map(|(i, d)| d.map(|d| format!("{}:{d:.1}", c.list[i].name)))
+        .collect();
+    let calls: Vec<String> = Call::ALL
+        .iter()
+        .map(|&k| (k, ev.junctions.iter().filter(|j| j.call == k).count()))
+        .filter(|x| x.1 > 0)
+        .map(|(k, n)| format!("{}:{n}", k.name()))
+        .collect();
+    let support: Vec<String> = Support::ALL
+        .iter()
+        .map(|&k| (k, ev.support.iter().filter(|&&s| s == k).count()))
+        .filter(|x| x.1 > 0)
+        .map(|(k, n)| format!("{}:{n}", k.name()))
+        .collect();
+    let list = |v: Vec<String>| if v.is_empty() { "-".to_string() } else { v.join(",") };
+    writeln!(
+        w,
+        "{}\t{}\t{}\t{}\t{}\t{:.1}\t{:.1}\t{}\t{}\t{}\t{}\t{}\t{}",
+        source,
+        path,
+        ev.k,
+        ev.depth.from,
+        list(peaks),
+        ev.depth.both,
+        ev.depth.both / 2.0,
+        list(orgs),
+        evs.len(),
+        ev.support.iter().filter(|&&s| s != Support::Untested).count(),
+        ev.junctions.len(),
+        list(calls),
+        list(support),
+    )
 }

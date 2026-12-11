@@ -5,8 +5,9 @@ My minimal organelle mapper: DNA shared between the nuclear, mitochondrial and p
 searches, mmft reads the sequences, mm-io writes a provenance line into every table.
 
 mmom replaces onsm 0.1, which called minimap2 and samtools. The plan, and the pilot it rests on,
-are in `docs/scope.pdf`. Stages 1 and 2 are here: compartments, organelle repeats, the search,
-events, genes and which way each event's DNA moved. Read evidence comes next.
+are in `docs/scope.pdf`. Stages 1 to 3 are here: compartments, organelle repeats, the search,
+events, genes, which way each event's DNA moved, and whether the reads hold each event's joins.
+Chains through the organelle graphs come next.
 
 ## Use
 
@@ -161,6 +162,70 @@ An event is one locus, not necessarily one transfer: pieces within `--gap` bases
 and a NUMT copied within the nucleus after it arrived is several events. Transfer between species
 (horizontal transfer) can't be told from transfer within the cell using one genome.
 
+## Read evidence
+
+```
+mmom scan GENOME.fa.gz -o OUT/ --db DIR --kmers TABLE.ktab     (a k-mer table of the reads)
+mmom scan GENOME.fa.gz -o OUT/ --db DIR --reads hifi.bam ...   (the reads themselves)
+mmom reads OUT/ --kmers TABLE.ktab [-o NEW/]                   (added to a finished run)
+```
+
+Where an inserted stretch meets its flank, the k-mers that cross the join occur only in reads from
+that place. Their count is the nuclear depth for an insert on both haplotypes, half of it for one
+on one haplotype, and nothing for a join the assembly made that no molecule has (a misassembly, or
+an organelle read taken into a nuclear scaffold). mmom tests each event where its DNA went in: the
+event's two ends on the host sequence when the host received it, each piece's two ends in the other
+compartment when that did, and both sides when the direction is unknown. At each end it places the
+breakpoint where the two copies stop matching (the alignment's end, moved on while the bases past
+it still match, up to 50), and counts in the reads the k - 1 k-mers that cross it, 100 k-mers on
+each side beyond a 20-base margin (the flank's and the insert's median), and the crossing and flank
+k-mers' copies in the assembly, by compartment. Nothing is mapped.
+
+`--kmers` takes a FastK or mmkt table (`NAME.ktab`, its `NAME.hist` beside it); ToL keeps a HiFi
+k31 table for every species (`tol -k ID`). The nuclear depth over both haplotypes comes from the
+histogram's peaks: the highest, or the one at twice it when that is at least a quarter as high (a
+heterozygous genome's). `--reads` takes FASTA, FASTQ, SAM, BAM or CRAM, and counts only the k-mers
+needed (mmkt's `Counter::count_set`), k 31 unless `--reads-k`; with no histogram the depth comes
+from the counts of 200,000 single-copy nuclear k-mers, which peak in the same places. `--depth`
+gives it. An organelle's depth is the median count of its k-mers.
+
+Each end gets a call (`junctions.tsv`): `both` (the crossing k-mers as deep as the flank),
+`one_insert` (half as deep: the insert on one haplotype), `one_region` (flank and crossing k-mers
+alike at half: the whole region on one haplotype), `repeated` (the crossing k-mers N times in the
+nucleus and the reads as often, above 1.5 times the depth, or at a table's cap of 32,767),
+`excess_copies` (N times in the nucleus, fewer in the reads: a possible false duplication, as
+Merqury judges them, though a duplication on the assembled haplotype alone looks the same),
+`all_copies` or `some_copies` in an organelle, `unclear` (between one haplotype and both), `low`,
+`unsupported` (a quarter or more of the crossing k-mers absent from the reads; a real join misses
+none) or `no_join` (a sequence end or a run of N). A copy of the crossing k-mers in another
+compartment adds that compartment's depth to what the reads should hold (`elsewhere`; a plastid's
+join inside a NUPT is in the nucleus's reads too), and the call is made on what is left. An
+organelle's copies in its own assembly are not taken as copies in each molecule (carrot's two
+mitochondrial circles share their DNA at one times the depth). An event's ends together give its `support`: `unsupported` if any end is,
+then `excess_copies`, `some_copies`, `low`; else `both_haplotypes`, `one_haplotype` or `repeated`
+when its nuclear ends agree, `all_copies` for organelle ends alone, and `mixed` otherwise. The
+reads say whether a join is real and on how many haplotypes, not which way the DNA went, so the
+support is kept apart from the direction and its grade.
+
+`mmom reads` adds read evidence to a finished run from its `state.tsv`, as `mmom relative` adds a
+relative: the tables are those `scan --kmers` (or `--reads`) would have written, byte for byte
+apart from the provenance line. Given again, the new reads replace the old.
+
+On planted transfers (`tests/reads.rs`: 20 into a random genome, reads at a depth of 60 over both
+haplotypes; 13 transfers on both, 2 on one haplotype, 5 in no read), every one gets the right
+support, from the reads and from a table made of them, which count every junction alike. On the
+five pilot genomes with their ToL tables (`bench/reads/`), the ends of the largest nuclear events
+get calls very close to the pilot's: in Rhinanthus 66 both, 5 one-insert, 1 one-region, 3 unclear
+and 3 repeated of 80, against the pilot's 68, 5, 1, 3 and 3; in sycamore 34, 21, 10, 2 and 8
+against 36, 20, 9, 2 and 10. Arabidopsis, an inbred line, has no event on one haplotype. As a
+negative control, 10 transfers of each kind were planted into each assembly and scanned with its
+real reads, which never held them: all 498 planted joins tested in the five genomes are
+unsupported, and only 2 of 578,152 other junctions are, both places where the reads lack the
+assembly's own sequence (the origin of carrot's second mitochondrial circle, and a satellite's
+edge). The read step takes 5 to 135 s on one core, mostly reading the table's pages from Lustre;
+counting from Arabidopsis's 10.3 GB HiFi BAM instead takes 139 s on 4 threads and gives the same
+counts.
+
 ## Outputs
 
 All coordinates are 0-based and half-open (as BED). Each table starts with a `#mm {...}`
@@ -178,7 +243,9 @@ provenance line (leave it out with `--no-provenance`).
 | `classes.tsv` | class (unresolved ones by their probable transfer): events, how many weak, moderate and strong, host bases, median identity and divergence |
 | `ages.tsv` | class and divergence bin: events and host bases, the bin in years with a rate, and with relatives in units of the split and on which side of each split it lies |
 | `relative.tsv` | event and relative (with `--relative`): the host site's state there, the other side tested and its state, the call (`DONOR>RECIPIENT` after the split, `older`, or `-`), divergence, age in splits, and in years when dated |
-| `state.tsv` | not a table: what `mmom relative` needs (the scan's arguments and directory, the compartments' fingerprints, the search's alignments and the gene calls) |
+| `junctions.tsv` | junction tested (with `--kmers` or `--reads`): event, side (`host`, `other`), compartment, sequence, end, breakpoint and how far it moved past the alignment, crossing k-mers counted and missing, the crossing, flank and insert k-mers' median counts, the crossing k-mers' copies in this compartment and the count copies elsewhere should give, the depth, crossing over depth, where the counts step, the call, and the event's support |
+| `reads.tsv` | the reads: table or files, k, where the depth came from and the histogram's peaks, the depth over both haplotypes and on one, each organelle's depth, events and junctions tested, junctions by call and events by support |
+| `state.tsv` | not a table: what `mmom relative` and `mmom reads` need (the scan's arguments and directory, the compartments' fingerprints, the search's alignments and the gene calls) |
 | `relatives.tsv` | relative: its file and date, organelles compared, nuclear bases aligned, nuclear sites in each state, calls each way, the anchors' divergence, the split on the events' clock with its interval, the rate it implies |
 
 ## Measuring it: planted transfers
@@ -191,7 +258,13 @@ copies stretches of one compartment, mutates them (substitutions and indels of 1
 inserts them into another, at known places: nuclear-in-mito, MTPT, mito-in-plastid, NUMT+MTPT (a
 mitochondrial stretch holding a planted MTPT), NUMT, NUPT and mosaic NUMT. It writes the edited
 assembly (`genome.fa`) and `truth.tsv`, one row per planted transfer with the class mmom should
-give it. `bench/simulate/` scans the result and scores recall and class by kind, length and
+give it. `--reads 30` also writes HiFi-like reads (`reads.fa`, 10-20 kb, 0.1% substitutions) at a
+depth of 30 over the nucleus's two haplotypes, which differ by 0.2% (`--het`), and at 10 times
+that for the organelles (`--organelle-depth`). A quarter of the transfers into the nucleus are on
+one haplotype only (`--one-haplotype`), and a tenth of all are in no read (`--unread`), as a
+misassembly would be; `truth.tsv`'s `reads` column says which (`both`, `one`, `none`). The reads
+come from a random stream of their own, so the assembly and its truth are the same with them or
+without. `bench/simulate/` scans the result and scores recall and class by kind, length and
 identity (see its README).
 
 `--split-identity 95` also makes a relative's genome (`relative.fa`): transfers at or below 95%

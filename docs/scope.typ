@@ -294,12 +294,12 @@ and what has to be built.
       [The junction test: a plastid-derived nuclear insert passed through the mitochondrion only if
         it carries a plastid–mitochondrion junction found in the mitogenome or one of its isoforms.],
       [Read evidence],
-      [mmkt `Table::get`, `Histogram`, `Sequences` (reads from BAM/CRAM through mmst, FASTA/FASTQ
-        through mmft); mmat `place` for recruited reads],
-      [Breakpoints placed where similarity ends; junction k-mers and zygosity from the table's peaks;
-        each junction k-mer's copy number in the assembly; with no table, counting only the
-        k-mers mmom needs straight from the reads (best added to mmkt); recruiting reads that span a
-        whole insert.],
+      [mmkt 0.2 `Table` (`count_many`), `Histogram`, `Counter::count_set` (reads from FASTA, FASTQ,
+        SAM, BAM or CRAM); mmat `place` for recruited reads],
+      [Done in stage 3 (@reads): breakpoints placed where similarity ends; junction k-mers and
+        zygosity from the table's peaks; each junction k-mer's copies in the assembly by
+        compartment; with no table, only the k-mers mmom needs counted from the reads. Still to
+        build: recruiting reads that span a whole insert.],
       [Outputs],
       [mmat `paf`, mmft `Out` (BGZF), mm-io provenance],
       [`events.tsv`, BED per compartment, `genes.tsv`, `junctions.tsv`, `summary.tsv`.],
@@ -371,38 +371,115 @@ Each event gets a donor, a recipient and a grade, with the reasons written out:
 A grade says how many lines of evidence agree. "Unresolved" is a valid answer for a young,
 identical, gene-free insert, and the report counts such events rather than forcing a direction.
 
-== Read evidence without mapping
+== Read evidence without mapping <reads>
 
 ToL keeps a HiFi k31 FastK table for every species checked, and mmkt maps it from disk and looks up
 any k-mer's count. Over a real junction between a nuclear flank and an inserted segment, the k-mers
 that cross the junction occur only in reads from that locus. Their count is the nuclear depth, or half
 of it for an insert on one haplotype. Inside the insert, the count is organelle-level if the copy is
 identical to the organelle, and nuclear-level if it has diverged. At a false join the crossing
-k-mers are absent. The pilot (@junctions) showed this working at the ends of the 40 largest loci in five genomes,
-and it fixes how the test is done:
-- The depth of sequence on both haplotypes, and on one, comes from the peaks of the table's own histogram,
-  never from sampled windows.
-- Each junction is placed at the breakpoint where similarity to the donor ends, not at the end of the
-  merged hits, and is checked against the step in the k-mer profile.
-- Each junction k-mer is also counted in the assembly. A junction then gets "both haplotypes", "one haplotype
-  (insert)", "one haplotype (region)", "repeated, consistent with its N copies in the assembly",
-  "more copies in the assembly than in the reads" (a possible false duplication), or "unsupported".
-This takes seconds per genome, with no reads mapped. Inserts on one haplotype measure transfer still going on.
+k-mers are absent. The pilot (@junctions) showed this working at the ends of the 40 largest loci in
+five genomes, and stage 3 builds it into mmom (`src/reads.rs`) as follows.
 
-Without a table, mmom reads the reads once (BAM through mmst, FASTQ/FASTA through mmft) and counts
-only the junction and interior k-mers it needs. That is a few thousand keys in a hash set, against
-the hundreds of millions in a full table. A third tier recruits the reads that carry both junctions
-of an insert shorter than a read and places them with mmat, to show whole-insert spanning reads.
-On an organelle, the same test checks a suspected NUMT-derived path. Mapping all reads to the
-genome, as minimap2 did, is not needed for any of this.
+Each event is tested where its DNA went in: on the host sequence when the host received it, at each
+piece's ends in the other compartment when that did, and on both sides when the direction is
+unknown. The breakpoint is where the two copies stop matching: the alignment's end, moved on while
+the bases past it still match (+1 a match, −2 otherwise, the best score, at most 50 bases), not the
+end of the merged hits. At each breakpoint mmom counts in the reads the _k_ − 1 k-mers that cross
+it, 100 k-mers on each side beyond a 20-base margin (the flank's and the insert's medians), and
+where the counts step at least two-fold, as a check. It also counts the crossing and flank k-mers'
+copies in the assembly, by compartment. The depth over both haplotypes comes from the peaks of the
+table's own histogram: the highest, or the one at twice it when that is at least a quarter as high,
+as in a heterozygous genome. This reproduces the pilot's depth in all five genomes. An organelle's
+depth is the median count of its k-mers.
+
+A junction is then called `both` (the crossing k-mers as deep as the flank), `one_insert` (half as
+deep), `one_region` (flank and crossing k-mers both at half the depth), `repeated` (the
+crossing k-mers _N_ times in the nucleus and the reads as often, or over 1.5 times the depth),
+`excess_copies` (_N_ times in the nucleus, fewer in the reads: a possible false duplication),
+`all_copies` or `some_copies` in an organelle, `unclear`, `low`, or `unsupported` (a quarter or more
+of the crossing k-mers absent from the reads). The real data changed three things from the scope's
+first sketch. A copy in another compartment adds that compartment's depth to what the reads
+should hold: a plastid's join inside a NUPT is in the nucleus's reads too, and is called on what
+is left. An organelle's copies in its own assembly are not copies in each molecule: carrot's two
+mitochondrial circles share their DNA at one times the depth, so excess copies are called in the
+nucleus only. And a count at FastK's cap of 32,767 (satellites) is `repeated`, as it can't show a
+shortfall. An event's ends together give its support (`unsupported` if any end is; `both_haplotypes`,
+`one_haplotype` or `repeated` when its nuclear ends agree; `mixed` otherwise). It is kept apart from
+the direction and its grade, because the reads say whether a join is real and on how many
+haplotypes, not which way the DNA went.
+
+Without a table, `--reads` reads FASTA, FASTQ, SAM, BAM or CRAM once and counts only the k-mers
+mmom needs (mmkt 0.2's `Counter::count_set`, from crates.io). With no histogram, the depth comes
+from the counts of 200,000 single-copy nuclear k-mers. The two tiers count alike: on planted
+reads every junction's counts are identical. `mmom reads RUN/` adds read evidence to a finished run
+from its `state.tsv`, byte for byte as `scan --kmers` would have written it. The third tier,
+recruiting the reads that span a whole insert and placing them with mmat, is deferred to after
+stage 4.
+
+On planted transfers the gates hold. In `tests/reads.rs`, 20 transfers go into a random genome
+with reads at a depth of 60 over both haplotypes; 13 are on both haplotypes, 2 on one, and 5 in no
+read. Every transfer gets the right support from the reads and from a table made of them, and the
+two count every junction alike. On the five pilot genomes with their ToL tables (`bench/reads/`),
+@tab-reads-pilot sets the calls at the ends of the 40 largest nuclear-hosted events beside the
+pilot's at the ends of its 40 largest loci. They agree closely where the two sets of loci overlap
+most (Rhinanthus, sycamore). Arabidopsis has fewer ends because 21 of its 40 largest events are
+nuclear DNA in the mitochondrion, tested on the mitochondrial side.
+
+#figure(
+  {
+    set text(8.5pt)
+    table(
+      columns: (auto, auto, auto, auto, auto, auto, auto, auto, auto, auto),
+      align: (left, left, right, right, right, right, right, right, right, right), stroke: 0.4pt + luma(200),
+      table.header([*Genome*], [*Source*], [*Ends*], [*Both*], [*One (insert)*], [*One (region)*], [*Unclear*], [*Repeated*], [*Excess*], [*Low*]),
+      [_A. thaliana_], [mmom], [38], [17], [0], [0], [1], [20], [0], [0],
+      [], [pilot], [80], [47], [0], [1], [10], [22], [–], [0],
+      [_D. carota_], [mmom], [78], [30], [7], [22], [5], [6], [8], [0],
+      [], [pilot], [80], [37], [11], [17], [6], [9], [–], [0],
+      [_R. minor_], [mmom], [80], [66], [5], [1], [3], [3], [2], [0],
+      [], [pilot], [80], [68], [5], [1], [3], [3], [–], [0],
+      [_A. pseudoplatanus_], [mmom], [80], [34], [21], [10], [2], [8], [2], [2],
+      [], [pilot], [79], [36], [20], [9], [2], [10], [–], [2],
+      [_C. olor_], [mmom], [16], [14], [1], [1], [0], [0], [0], [0],
+      [], [pilot], [12], [11], [0], [1], [0], [0], [–], [0],
+    )
+  },
+  caption: [Calls at the ends of the largest nuclear loci: mmom's (the 40 largest nuclear-hosted
+    events, host side) and the pilot's (its 40 largest loci). No end is unsupported in either.
+    One sycamore end has no join to test.],
+) <tab-reads-pilot>
+
+As a negative control, 10 transfers of each kind were planted into each real assembly and scanned
+with its real reads, which never held them. All 498 planted joins tested in the five genomes
+come back unsupported, and only 2 of 578,152 other junctions do. Both of those are places
+where the reads lack the assembly's own sequence: the origin of carrot's second mitochondrial
+circle, which no read closes, and the edge of a satellite on an unplaced contig. The same origin
+is carrot's one unsupported junction in its real scan; Arabidopsis, Rhinanthus, sycamore and the
+swan have none. At the level of events, 254 of the 278 planted transfers found are unsupported.
+In 15 of the other 24, the direction stage named the donor as the recipient (13 mito-in-plastid
+called MTPT, 2 nuclear-in-mito called NUMT), so the side tested was the donor's native sequence:
+a gap in the direction, not in the reads. The other 9 copies landed within 2 kb of a real NUMT or
+NUPT and joined its event, and only an event's outer ends are tested on the host; testing the
+joins inside an event belongs with the chains of stage 4, which need them. In Rhinanthus a planted
+copy of a high-copy nuclear repeat put into the mitogenome made 82,012 events, and the read step
+tested their 473,890 junctions in 297 s.
+
+The read step takes 5 to 135 s per genome on one core, almost all of it reading the table's pages
+from Lustre (Arabidopsis: 116 s on a first run, 5 s with the pages cached, 3 s of CPU). The table's pages count in a
+process's resident memory (up to 6.3 GB for sycamore), but LSF charged the step 0.5–2 GB. With no
+table, counting the needed k-mers from Arabidopsis's 10.3 GB HiFi BAM took 139 s on 4 threads. It
+gave the same count at every junction (the median ratio to the table's is 1.000), a depth of 79
+against the histogram's 78, and the same call at 1,826 of 1,830 junctions.
 
 == Interfaces
 
 ```
 mmom scan  GENOME.fa.gz [--organelle mito=MT.fa|MT.gfa] [--organelle plastid=PT.fa]
            [--kmers TABLE.ktab | --reads hifi.bam ...] [-t N] -o OUT/
+mmom reads OUT/ --kmers TABLE.ktab | --reads hifi.bam ... [-o NEW/]
 mmom compare --tree species.nwk  RUN1/ RUN2/ ...        (later)
-mmom simulate GENOME.fa.gz --events N --identity 0.75-1 --reads 30x -o SIM/
+mmom simulate GENOME.fa.gz -n N --identity 75-100 --reads 30 -o SIM/
 mmom check   GENOME.fa.gz ...                            (inputs, compartments found, table k)
 ```
 
@@ -463,7 +540,8 @@ Agreement with another tool is not accuracy, so the gates are set on truth.
       [2], [Genes and direction: mmhm with OatkDB, a metazoan gene set built in OatkDB's form, the rules, `mmom simulate`, the planted-truth gates.],
       [Recall and direction accuracy reported by bin on planted events; known cases right.],
       [3], [Read evidence: tables, then reads without a table, then spanning reads.],
-      [Planted events missing from the reads come back unsupported; zygosity matches the simulation.],
+      [Done but for spanning reads (@reads): planted events missing from the reads come back
+        unsupported, zygosity matches the simulation.],
       [4], [Chains and graphs: the junction test, gfatk isoforms, side-path flags.],
       [Planted chains found; the 18 side-path graphs get a verdict.],
       [5], [Scale and release: 731 plants and 2,000+ animals as LSF arrays; crates.io, GitHub, bioconda.],

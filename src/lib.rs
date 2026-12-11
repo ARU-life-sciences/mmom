@@ -32,8 +32,10 @@
 //!   `repeats.tsv`, `hits.tsv`, `events.tsv`, `events.HOST.bed` and
 //!   `summary.tsv`.
 //!
-//! Which way each piece moved (genes, extent, copy number) and read evidence
-//! come in later stages: see the repository's `docs/scope.pdf`.
+//! Later stages give which way each piece moved ([`direction`]: genes,
+//! extent, copy number, a relative's genome) and whether the reads hold each
+//! event's joins ([`reads`]: a k-mer table of the reads, or the reads; no read
+//! mapped). See the repository's `docs/scope.pdf`.
 //!
 //! ```no_run
 //! let mut inputs = mmom::Inputs::new("genome.fa.gz");
@@ -59,6 +61,7 @@ pub mod event;
 pub mod fold;
 pub mod genes;
 pub mod output;
+pub mod reads;
 pub mod relative;
 pub mod search;
 pub mod simulate;
@@ -163,12 +166,14 @@ pub struct Run {
     pub rate: Option<f64>,
     /// The relatives compared ([`relative::compare`]).
     pub relatives: Vec<relative::Compared>,
+    /// What the reads say of the events' joins ([`reads::gather`]), with reads.
+    pub reads: Option<reads::Evidence>,
 }
 
 impl Run {
     /// A run from its parts (for callers that time the stages themselves).
     pub fn new(compartments: Compartments, folds: Folds, matches: Vec<Match>, genes: Vec<Gene>, events: Vec<Event>) -> Run {
-        Run { compartments, folds, matches, genes, events, rate: None, relatives: Vec::new() }
+        Run { compartments, folds, matches, genes, events, rate: None, relatives: Vec::new(), reads: None }
     }
 }
 
@@ -191,5 +196,9 @@ pub fn scan(inputs: &Inputs, opts: &Options) -> Result<Run> {
         c.fit(&compartments, &events);
     }
     let rate = opts.rate.or_else(|| relatives.iter().find_map(|c| c.implied_rate()));
-    Ok(Run { compartments, folds, matches, genes, events, rate, relatives })
+    let reads = match &inputs.reads {
+        Some(r) => Some(reads::gather(&compartments, &matches, &events, r, opts.threads)?),
+        None => None,
+    };
+    Ok(Run { compartments, folds, matches, genes, events, rate, relatives, reads })
 }

@@ -26,6 +26,10 @@ enum Cmd {
     /// Add relatives' genomes to a finished scan without searching again: its tables rewritten as
     /// `scan --relative` would have written them (from the run's state.tsv)
     Relative(RelativeArgs),
+    /// Test a finished scan's joins against the reads without searching again: its tables
+    /// rewritten as `scan --kmers` or `scan --reads` would have written them (from the run's
+    /// state.tsv)
+    Reads(ReadsArgs),
     /// Show the compartments mmom finds in an assembly, without searching
     Check(CheckArgs),
     /// Plant transfers in an assembly at known places, for measuring mmom: writes the edited
@@ -131,6 +135,59 @@ struct ScanArgs {
     /// ancient homology, not a transfer
     #[arg(long, default_value_t = 90.0)]
     homology_identity: f64,
+    #[command(flatten)]
+    reads: ReadArgs,
+}
+
+#[derive(Args)]
+struct ReadArgs {
+    /// A k-mer table of the reads (FastK's or mmkt's NAME.ktab, its NAME.hist beside it if there is
+    /// one; ToL's HiFi k31 tables: tol -k ID): each event's joins are tested against it, giving
+    /// junctions.tsv and reads.tsv
+    #[arg(long, value_name = "TABLE", conflicts_with = "reads")]
+    kmers: Option<PathBuf>,
+    /// Read files (FASTA, FASTQ, SAM, BAM or CRAM; plain or compressed) to test each event's joins
+    /// against, counting only the k-mers needed; repeatable
+    #[arg(long, value_name = "FILE")]
+    reads: Vec<PathBuf>,
+    /// With --reads: the k-mer length [default: 31]
+    #[arg(long, value_name = "K")]
+    reads_k: Option<usize>,
+    /// The nuclear depth over both haplotypes (read k-mer count of single-copy sequence) [default:
+    /// from the table's histogram, else from sampled single-copy k-mers]
+    #[arg(long, value_name = "COUNT")]
+    depth: Option<f64>,
+}
+
+impl ReadArgs {
+    fn reads(&self) -> Option<mmom::reads::Reads> {
+        let mut r = match (&self.kmers, self.reads.is_empty()) {
+            (Some(t), _) => mmom::reads::Reads::table(t),
+            (None, false) => mmom::reads::Reads::files(self.reads.iter().cloned()),
+            (None, true) => return None,
+        };
+        r.k = self.reads_k.unwrap_or(31);
+        r.depth = self.depth;
+        Some(r)
+    }
+}
+
+#[derive(Args)]
+struct ReadsArgs {
+    /// A scan's output directory (with its state.tsv). The assembly and organelle files the scan
+    /// read must still be where they were
+    run: PathBuf,
+    #[command(flatten)]
+    reads: ReadArgs,
+    /// Write the tables here [default: over the run's own]
+    #[arg(short, long, value_name = "DIR")]
+    out: Option<PathBuf>,
+    /// Threads [default: $LSB_DJOB_NUMPROC, else all cores]
+    #[arg(short, long, default_value_t = 0, hide_default_value = true)]
+    threads: usize,
+    /// Leave the provenance line out of the outputs
+    #[arg(long)]
+    no_provenance: bool,
 }
 
 #[derive(Args)]
@@ -202,6 +259,29 @@ struct SimulateArgs {
     /// With --split-identity: substitutions per site made in the relative
     #[arg(long, default_value_t = 0.03)]
     relative_divergence: f64,
+    /// Also make reads (reads.fa) at this nuclear depth over both haplotypes: HiFi-like, from the
+    /// nucleus's two haplotypes and the organelles, some transfers on one haplotype only and some
+    /// in no read (truth.tsv's reads column says which)
+    #[arg(long, value_name = "DEPTH")]
+    reads: Option<f64>,
+    /// With --reads: an organelle's depth, in nuclear depths
+    #[arg(long, default_value_t = 10.0)]
+    organelle_depth: f64,
+    /// With --reads: read lengths, MIN-MAX (k for thousands)
+    #[arg(long, default_value = "10k-20k")]
+    read_length: String,
+    /// With --reads: substitutions per base made in the reads
+    #[arg(long, default_value_t = 0.001)]
+    read_errors: f64,
+    /// With --reads: substitutions per base between the nucleus's two haplotypes
+    #[arg(long, default_value_t = 0.002)]
+    het: f64,
+    /// With --reads: the share of transfers into the nucleus on one haplotype only
+    #[arg(long, default_value_t = 0.25)]
+    one_haplotype: f64,
+    /// With --reads: the share of transfers in no read (the assembly has them, no molecule does)
+    #[arg(long, default_value_t = 0.1)]
+    unread: f64,
 }
 
 fn inputs(a: &InputArgs) -> mmom::Result<Inputs> {
@@ -241,6 +321,7 @@ fn provenance(a: &InputArgs, i: &Inputs) -> mmio::Provenance {
         .inputs(i.organelles.iter().map(|(_, f)| f))
         .inputs(i.genes.iter().map(|(_, f)| f))
         .inputs(i.relatives.iter().map(|r| &r.path))
+        .inputs(i.reads.iter().flat_map(|r| r.paths()))
 }
 
 fn describe(c: &Compartments) -> String {
@@ -278,6 +359,7 @@ fn scan(a: &ScanArgs, m: &ArgMatches, saved: Option<&mmom::state::Saved>) -> mmo
     for r in &a.relatives {
         i.relatives.push(mmom::relative::Relative::parse(r)?);
     }
+    i.reads = a.reads.reads();
     let prov = provenance(&a.input, &i).inputs(saved.map(|s| &s.path));
     let mut opts = Options::default();
     opts.evalue = a.evalue;
@@ -370,20 +452,58 @@ fn scan(a: &ScanArgs, m: &ArgMatches, saved: Option<&mmom::state::Saved>) -> mmo
     classes.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     let classes: Vec<String> = classes.iter().map(|(k, n)| format!("{n} {k}")).collect();
     eprintln!("mmom: classes: {}", classes.join(", "));
+    let mut run_reads = None;
     let state = {
         let mut w = Vec::new();
         let cwd = std::env::current_dir().map_err(|e| mmom::Error::Invalid(format!("the current directory: {e}")))?;
         mmom::state::write(&mut w, &comps, &state_args(m), &cwd, &searched, &genes).expect("writing to memory");
         w
     };
+    if let Some(r) = &i.reads {
+        let ev = mmom::reads::gather(&comps, &matches, &events, r, opts.threads)?;
+        eprintln!("mmom: {}", describe_reads(&ev));
+        run_reads = Some(ev);
+    }
     let mut run = Run::new(comps, folds, matches, genes, events);
     run.rate = opts.rate.or_else(|| relatives.iter().find_map(|c| c.implied_rate()));
     run.relatives = relatives;
+    run.reads = run_reads;
     let written = mmom::output::write_all(&run, &a.out, &prov)?;
     let path = a.out.join(mmom::state::FILE);
     std::fs::write(&path, state).map_err(|e| mmom::Error::Output { path, source: e })?;
     eprintln!("mmom: wrote {} files to {}", written.len() + 1, a.out.display());
     Ok(())
+}
+
+/// One line on what the reads said.
+fn describe_reads(ev: &mmom::reads::Evidence) -> String {
+    use mmom::reads::{Call, Support};
+    let source = match &ev.reads.source {
+        mmom::reads::Source::Table(p) => format!("table {}", p.display()),
+        mmom::reads::Source::Reads(v) => format!("{} read file{}", v.len(), if v.len() == 1 { "" } else { "s" }),
+    };
+    let calls: Vec<String> = Call::ALL
+        .iter()
+        .map(|&k| (k, ev.junctions.iter().filter(|j| j.call == k).count()))
+        .filter(|x| x.1 > 0)
+        .map(|(k, n)| format!("{n} {}", k.name()))
+        .collect();
+    let support: Vec<String> = Support::ALL
+        .iter()
+        .map(|&k| (k, ev.support.iter().filter(|&&s| s == k).count()))
+        .filter(|x| x.1 > 0)
+        .map(|(k, n)| format!("{n} {}", k.name()))
+        .collect();
+    format!(
+        "reads ({source}, k {}): depth {:.0} over both haplotypes ({}); {} junctions: {}; events: {} ({:.1} s)",
+        ev.k,
+        ev.depth.both,
+        ev.depth.from,
+        ev.junctions.len(),
+        calls.join(", "),
+        support.join(", "),
+        ev.seconds
+    )
 }
 
 /// A scan's slow steps: the gene calls on the organelles, the search, and the gene calls on the
@@ -459,49 +579,44 @@ fn state_args(m: &ArgMatches) -> Vec<String> {
     opts
 }
 
-/// `mmom relative`: the scan its state records, with these relatives too, from the state's
-/// alignments and gene calls.
-fn relative(a: &RelativeArgs) -> mmom::Result<()> {
-    let abs = |p: &std::path::Path| std::path::absolute(p).map_err(|e| mmom::Error::Invalid(format!("{}: {e}", p.display())));
-    let state = abs(&a.run.join(mmom::state::FILE))?;
+/// A path made absolute against the current directory.
+fn absolute(p: &std::path::Path) -> mmom::Result<PathBuf> {
+    std::path::absolute(p).map_err(|e| mmom::Error::Invalid(format!("{}: {e}", p.display())))
+}
+
+/// The scan a run's state records, run again from the state's alignments and gene calls, with its
+/// options edited: those `keep` refuses (given the option and the scan's directory) left out, and
+/// `add` put in. Writes to `out`, else over the run.
+fn rerun(
+    run: &std::path::Path,
+    out: Option<&PathBuf>,
+    threads: usize,
+    no_provenance: bool,
+    keep: &dyn Fn(&str, &std::path::Path) -> mmom::Result<bool>,
+    add: &[String],
+) -> mmom::Result<()> {
+    let state = absolute(&run.join(mmom::state::FILE))?;
     if !state.exists() {
         return Err(mmom::Error::Invalid(format!(
-            "{}: no {}: not an mmom run, or one made before mmom kept its state; scan again with --relative",
-            a.run.display(),
+            "{}: no {}: not an mmom run, or one made before mmom kept its state; scan again",
+            run.display(),
             mmom::state::FILE
         )));
     }
     let saved = mmom::state::Saved::read(&state)?;
-    let out = abs(a.out.as_ref().unwrap_or(&a.run))?;
-    // the new relatives, by absolute path (the state's paths are from the scan's directory)
-    let mut new: Vec<mmom::relative::Relative> = Vec::new();
-    for r in &a.relatives {
-        let mut r = mmom::relative::Relative::parse(r)?;
-        r.path = abs(&r.path)?;
-        new.retain(|x| x.path != r.path);
-        new.push(r);
-    }
+    let out = absolute(out.unwrap_or(&run.to_path_buf()))?;
     let split = saved.args.iter().position(|x| x == "--").ok_or_else(|| mmom::Error::Invalid(format!("{}: no assembly in its arguments", state.display())))?;
     let (opts, positional) = (&saved.args[..split], &saved.args[split + 1..]);
     let mut argv: Vec<String> = vec!["mmom".into(), "scan".into()];
     for o in opts {
-        if let Some(r) = o.strip_prefix("--relative=") {
-            let path = saved.cwd.join(mmom::relative::Relative::parse(r)?.path);
-            if new.iter().any(|n| n.path == path) {
-                continue;
-            }
+        if keep(o, &saved.cwd)? {
+            argv.push(o.clone());
         }
-        argv.push(o.clone());
     }
-    for r in &new {
-        argv.push(match r.split_mya {
-            Some(t) => format!("--relative={}={t}", r.path.display()),
-            None => format!("--relative={}", r.path.display()),
-        });
-    }
+    argv.extend(add.iter().cloned());
     argv.push(format!("--out={}", out.display()));
-    argv.push(format!("--threads={}", a.threads));
-    if a.no_provenance {
+    argv.push(format!("--threads={threads}"));
+    if no_provenance {
         argv.push("--no-provenance".into());
     }
     argv.push("--".into());
@@ -511,6 +626,62 @@ fn relative(a: &RelativeArgs) -> mmom::Result<()> {
     let m = Cli::command().try_get_matches_from(&argv).map_err(|e| mmom::Error::Invalid(format!("{}: its arguments: {e}", state.display())))?;
     let Cmd::Scan(sa) = Cli::from_arg_matches(&m).map_err(|e| mmom::Error::Invalid(e.to_string()))?.cmd else { unreachable!("a scan") };
     scan(&sa, m.subcommand_matches("scan").expect("a scan"), Some(&saved))
+}
+
+/// `mmom relative`: the scan its state records, with these relatives too, from the state's
+/// alignments and gene calls.
+fn relative(a: &RelativeArgs) -> mmom::Result<()> {
+    // the new relatives, by absolute path (the state's paths are from the scan's directory)
+    let mut new: Vec<mmom::relative::Relative> = Vec::new();
+    for r in &a.relatives {
+        let mut r = mmom::relative::Relative::parse(r)?;
+        r.path = absolute(&r.path)?;
+        new.retain(|x| x.path != r.path);
+        new.push(r);
+    }
+    let keep = |o: &str, cwd: &std::path::Path| -> mmom::Result<bool> {
+        Ok(match o.strip_prefix("--relative=") {
+            Some(r) => {
+                let path = cwd.join(mmom::relative::Relative::parse(r)?.path);
+                !new.iter().any(|n| n.path == path)
+            }
+            None => true,
+        })
+    };
+    let add: Vec<String> = new
+        .iter()
+        .map(|r| match r.split_mya {
+            Some(t) => format!("--relative={}={t}", r.path.display()),
+            None => format!("--relative={}", r.path.display()),
+        })
+        .collect();
+    rerun(&a.run, a.out.as_ref(), a.threads, a.no_provenance, &keep, &add)
+}
+
+/// `mmom reads`: the scan its state records, its joins tested against these reads (in place of
+/// any it had), from the state's alignments and gene calls.
+fn reads(a: &ReadsArgs) -> mmom::Result<()> {
+    let r = &a.reads;
+    let mut add = Vec::new();
+    match (&r.kmers, r.reads.is_empty()) {
+        (Some(t), _) => add.push(format!("--kmers={}", absolute(t)?.display())),
+        (None, false) => {
+            for f in &r.reads {
+                add.push(format!("--reads={}", absolute(f)?.display()));
+            }
+        }
+        (None, true) => return Err(mmom::Error::Invalid("give the reads: --kmers TABLE, or --reads FILE".into())),
+    }
+    if let Some(k) = r.reads_k {
+        add.push(format!("--reads-k={k}"));
+    }
+    if let Some(d) = r.depth {
+        add.push(format!("--depth={d}"));
+    }
+    let keep = |o: &str, _: &std::path::Path| -> mmom::Result<bool> {
+        Ok(!["--kmers=", "--reads=", "--reads-k=", "--depth="].iter().any(|p| o.starts_with(p)))
+    };
+    rerun(&a.run, a.out.as_ref(), a.threads, a.no_provenance, &keep, &add)
 }
 
 fn check(a: &CheckArgs) -> mmom::Result<()> {
@@ -587,11 +758,43 @@ fn simulate(a: &SimulateArgs) -> mmom::Result<()> {
     if sim.relative.is_some() {
         write("relative.fa", &|w| mmom::simulate::write_relative(w, &comps, &sim))?;
     }
+    let haps = match a.reads {
+        Some(depth) => {
+            let mut rp = mmom::simulate::ReadPlan::default();
+            rp.depth = depth;
+            rp.organelle = a.organelle_depth;
+            let (lo, hi) = range(&a.read_length, "--read-length")?;
+            rp.length = (lo.round() as u64, hi.round() as u64);
+            rp.errors = a.read_errors;
+            rp.het = a.het;
+            rp.one = a.one_haplotype;
+            rp.unread = a.unread;
+            let t = Instant::now();
+            let haps = mmom::simulate::haplotypes(&comps, &sim, &rp, a.seed)?;
+            let made = std::cell::Cell::new((0, 0));
+            write("reads.fa", &|w| {
+                made.set(mmom::simulate::write_reads(w, &comps, &haps, &rp, a.seed)?);
+                Ok(())
+            })?;
+            let (n, bases) = made.get();
+            let count = |z: mmom::simulate::Zygosity| haps.zygosity.iter().filter(|&&x| x == z).count();
+            eprintln!(
+                "mmom: wrote {n} reads ({:.1} Mb) to reads.fa; transfers on both haplotypes {}, on one {}, in no read {} ({:.1} s)",
+                bases as f64 / 1e6,
+                count(mmom::simulate::Zygosity::Both),
+                count(mmom::simulate::Zygosity::One),
+                count(mmom::simulate::Zygosity::None),
+                t.elapsed().as_secs_f64()
+            );
+            Some(haps)
+        }
+        None => None,
+    };
     write("truth.tsv", &|w| {
         if prov.wanted(None) {
             prov.write_table(w)?;
         }
-        mmom::simulate::write_truth(w, &comps, &sim)
+        mmom::simulate::write_truth_reads(w, &comps, &sim, haps.as_ref().map(|h| &h.zygosity[..]))
     })?;
     let mut counts = std::collections::BTreeMap::new();
     for p in &sim.planted {
@@ -609,6 +812,7 @@ fn main() -> ExitCode {
     let r = match &cli.cmd {
         Cmd::Scan(a) => scan(a, m.subcommand_matches("scan").expect("a scan"), None),
         Cmd::Relative(a) => relative(a),
+        Cmd::Reads(a) => reads(a),
         Cmd::Check(a) => check(a),
         Cmd::Simulate(a) => simulate(a),
     };
