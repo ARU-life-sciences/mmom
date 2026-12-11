@@ -31,7 +31,8 @@
 //!   counted with its organelle's reads, steps up right at the join.
 //!
 //! The nuclear depth over both haplotypes comes from the peaks of the reads'
-//! k-mer histogram (the table's `.hist`, [`depth_of_peaks`]), else from the
+//! k-mer histogram (the table's `.hist`, [`depth_of`]: mmkt's depth of one
+//! copy, times the multiple of it that is the genome's own), else from the
 //! counts of a sample of the assembly's single-copy nuclear k-mers, which
 //! peak in the same places; an organelle's depth is the median count of its
 //! k-mers. [`Call`] then says what one end's counts mean, and [`Support`] what
@@ -39,10 +40,8 @@
 //! direction: it says whether a join is real and on how many haplotypes, not
 //! which way the DNA went.
 
-use std::collections::HashMap;
-use std::hash::{BuildHasherDefault, Hasher};
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Instant;
 
 use rayon::prelude::*;
@@ -653,165 +652,124 @@ fn sites(comps: &Compartments, matches: &[Match], events: &[Event], k: usize) ->
     per.into_iter().flatten().collect()
 }
 
-/// A hasher for k-mer codes (they are already well mixed but for their high bits).
-#[derive(Default)]
-struct KeyHasher(u64);
-
-impl Hasher for KeyHasher {
-    fn finish(&self) -> u64 {
-        self.0
-    }
-    fn write(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            self.0 = (self.0.rotate_left(5) ^ b as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        }
-    }
-    fn write_u128(&mut self, x: u128) {
-        self.0 = mix(x);
-    }
-}
-
-#[inline]
-fn mix(x: u128) -> u64 {
-    let v = (x as u64) ^ ((x >> 64) as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    let v = (v ^ (v >> 31)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    v ^ (v >> 29)
-}
-
 /// How often each of `keys` (canonical codes, sorted, distinct) occurs in
 /// each compartment of the assembly, both strands (a circular sequence's
 /// k-mers over its origin too): key `i`'s count in compartment `c` at
 /// `i * compartments + c`.
-fn assembly_counts(comps: &Compartments, keys: &[u128], k: usize, pool: &rayon::ThreadPool) -> Vec<u32> {
+fn assembly_counts(comps: &Compartments, keys: &[u128], k: usize, threads: usize) -> Result<Vec<u32>> {
     let genomes: Vec<(&mmat::Genome, &[bool])> = comps.list.iter().map(|c| (&c.genome, &c.circular[..])).collect();
-    genome_counts(&genomes, keys, k, pool)
+    genome_counts(&genomes, keys, k, threads)
 }
 
+/// Bases of a sequence handed to mmkt in one piece: longer ones are cut into
+/// pieces overlapping by k - 1 bases, so each k-mer is in one.
+const PIECE: u64 = 1 << 26;
+/// Bases handed to mmkt at a time, held as letters beside the genome.
+const BATCH: u64 = 1 << 28;
+
 /// [`assembly_counts`] in any genomes, each with its sequences' circularity:
-/// key `i`'s count in genome `g` at `i * genomes + g`.
-pub(crate) fn genome_counts(genomes: &[(&mmat::Genome, &[bool])], keys: &[u128], k: usize, pool: &rayon::ThreadPool) -> Vec<u32> {
-    let index: HashMap<u128, u32, BuildHasherDefault<KeyHasher>> = keys.iter().enumerate().map(|(i, &x)| (x, i as u32)).collect();
-    // a one-hash filter in front of the map: most k-mers are in no key
-    let bits = (keys.len().max(1) * 64).next_power_of_two().max(1 << 16);
-    let mut filter = vec![0u64; bits / 64];
-    for &x in keys {
-        let h = mix(x) as usize & (bits - 1);
-        filter[h / 64] |= 1 << (h % 64);
+/// key `i`'s count in genome `g` at `i * genomes + g`. Counted by mmkt's
+/// [`count_set_seqs`](mmkt::Counter::count_set_seqs) on each genome's
+/// sequences, a batch of [`BATCH`] bases at a time, with the k-mers over a
+/// circular sequence's origin as a piece of their own. A count stops at
+/// [`mmkt::MAX_COUNT`] in each batch (a satellite's k-mers).
+pub(crate) fn genome_counts(genomes: &[(&mmat::Genome, &[bool])], keys: &[u128], k: usize, threads: usize) -> Result<Vec<u32>> {
+    genome_counts_in(genomes, keys, k, threads, PIECE, BATCH)
+}
+
+fn genome_counts_in(genomes: &[(&mmat::Genome, &[bool])], keys: &[u128], k: usize, threads: usize, piece: u64, batch: u64) -> Result<Vec<u32>> {
+    let nc = genomes.len();
+    let mut out = vec![0u32; keys.len() * nc];
+    if keys.is_empty() {
+        return Ok(out);
     }
-    const CHUNK: u64 = 1 << 20;
-    let mut jobs: Vec<(usize, usize, u64, u64)> = Vec::new();
-    for (c, (genome, circular)) in genomes.iter().enumerate() {
-        for s in 0..genome.len() {
+    let list = mmkt::list::KmerList::from_kmers(k, keys.iter().map(|&x| (mmkt::Kmer::from_bits(x, k), 1u16)))
+        .map_err(|e| Error::Invalid(format!("k-mers to count: {e}")))?;
+    debug_assert!(list.iter().map(|(x, _)| x.bits()).eq(keys.iter().copied()));
+    let counter = mmkt::Counter::new(k).map_err(|e| Error::Invalid(format!("k = {k}: {e}")))?.threads(threads);
+    let count = |held: &mut Vec<Vec<u8>>, out: &mut [u32], c: usize| -> Result<()> {
+        if held.is_empty() {
+            return Ok(());
+        }
+        let counts = counter
+            .count_set_seqs(mmkt::matrix::KmerSet::List(&list), held.iter())
+            .map_err(|e| Error::Invalid(format!("counting the assembly's k-mers: {e}")))?;
+        for (i, n) in counts.into_iter().enumerate() {
+            out[i * nc + c] += n as u32;
+        }
+        held.clear();
+        Ok(())
+    };
+    for (c, &(genome, circular)) in genomes.iter().enumerate() {
+        let mut held: Vec<Vec<u8>> = Vec::new();
+        let mut bases = 0u64;
+        for (s, &circular) in circular.iter().enumerate().take(genome.len()) {
             let len = genome.seq_len(s);
             let mut p = 0;
             while p < len {
-                jobs.push((c, s, p, (p + CHUNK + k as u64 - 1).min(len)));
-                p += CHUNK;
+                let mut v = Vec::new();
+                genome.letters(s, p, (p + piece + k as u64 - 1).min(len), &mut v);
+                bases += v.len() as u64;
+                held.push(v);
+                p += piece;
+                if bases >= batch {
+                    count(&mut held, &mut out, c)?;
+                    bases = 0;
+                }
             }
-            if circular[s] && len > 0 {
+            if circular && len > 0 {
                 // the k-mers over the origin: the last k - 1 bases and the first k - 1
-                jobs.push((c, s, u64::MAX, 0));
+                let m = (k as u64 - 1).min(len);
+                let mut v = Vec::new();
+                genome.letters(s, len - m, len, &mut v);
+                genome.letters(s, 0, m, &mut v);
+                bases += v.len() as u64;
+                held.push(v);
+            }
+            if bases >= batch {
+                count(&mut held, &mut out, c)?;
+                bases = 0;
             }
         }
+        count(&mut held, &mut out, c)?;
     }
-    let mask: u128 = if k == 64 { u128::MAX } else { (1u128 << (2 * k)) - 1 };
-    let nc = genomes.len();
-    let n = keys.len() * nc;
-    // one shared array of counts, not every occurrence kept (a satellite's
-    // k-mers occur thousands of times) nor an array per worker
-    let counts: Vec<AtomicU32> = (0..n).map(|_| AtomicU32::new(0)).collect();
-    pool.install(|| {
-        jobs.par_iter().for_each(|&(c, s, from, to)| {
-            let (genome, circular) = genomes[c];
-            let bases = if from == u64::MAX {
-                let len = genome.seq_len(s) as i64;
-                let m = (k as i64 - 1).min(len);
-                fetch_seq(genome, circular[s], s, len - m, len + m)
-            } else {
-                fetch_seq(genome, circular[s], s, from as i64, to as i64)
-            };
-            let (mut f, mut r, mut run) = (0u128, 0u128, 0usize);
-            let shift = 2 * (k - 1);
-            for &x in &bases {
-                if x > 3 {
-                    run = 0;
-                    continue;
-                }
-                f = ((f << 2) | x as u128) & mask;
-                r = (r >> 2) | (((3 - x) as u128) << shift);
-                run += 1;
-                if run >= k {
-                    let y = f.min(r);
-                    let h = mix(y) as usize & (bits - 1);
-                    if filter[h / 64] >> (h % 64) & 1 == 1
-                        && let Some(&i) = index.get(&y)
-                    {
-                        counts[i as usize * nc + c].fetch_add(1, Ordering::Relaxed);
-                    }
-                }
-            }
-        })
-    });
-    counts.into_iter().map(AtomicU32::into_inner).collect()
+    Ok(out)
 }
 
-/// The peaks of a k-mer histogram, as (count, height relative to the
-/// highest): past the error valley (the first count whose next is no
-/// lower), on the histogram smoothed over five counts, local maxima over
-/// nine of at least 5% of the highest, below 1,000 and below nine tenths of
-/// the last count (which holds every higher count). Peaks closer than 5
-/// counts keep the higher.
-pub fn peaks(hist: &[(u32, i64)]) -> Vec<(u32, f64)> {
-    let (h, top) = by_count(hist);
-    if h.is_empty() {
-        return Vec::new();
-    }
-    let get = |x: i64| if x < 1 { 0.0 } else { h.get(&(x as u32)).copied().unwrap_or(0.0) };
-    let valley = valley(&h);
-    let limit = (top.min(1000)) as i64;
-    let smooth: Vec<(i64, f64)> = (valley + 1..limit).map(|x| (x, (-2..=2).map(|d| get(x + d)).sum::<f64>() / 5.0)).collect();
-    let at = |x: i64| smooth.iter().find(|s| s.0 == x).map_or(0.0, |s| s.1);
-    let max = smooth.iter().map(|s| s.1).fold(0.0, f64::max);
-    if max <= 0.0 {
-        return Vec::new();
-    }
-    let mut found: Vec<(u32, f64)> = Vec::new();
-    for &(x, y) in &smooth {
-        if y > 0.05 * max && (x as f64) < 0.9 * limit as f64 && (-4..=4).filter(|&d| d != 0).all(|d| y >= at(x + d)) {
-            match found.last_mut() {
-                Some(last) if (x as u32) < last.0 + 5 => {
-                    if y > last.1 * max {
-                        *last = (x as u32, y / max);
-                    }
-                }
-                _ => found.push((x as u32, y / max)),
-            }
-        }
-    }
-    found
+/// Least height of a peak, over the highest's, for its multiple of the depth
+/// of one copy to count as the genome's own copies (a lower peak at a higher
+/// multiple is its duplicated k-mers).
+pub const ALL_COPIES: f64 = 0.25;
+
+/// The depth over all of a genome's copies and the histogram's peaks, as
+/// (count, height relative to the highest), from mmkt's
+/// [`copy_depth`](mmkt::Histogram::copy_depth): the depth of one copy times
+/// the highest multiple of it whose peak is at least [`ALL_COPIES`] as high
+/// as the highest. In a heterozygous diploid that is the k-mers on both
+/// haplotypes, at twice the heterozygous peak, whichever of the two is the
+/// higher. `None` with no peak: when the peaks have merged into a slope, or
+/// the error tail hides them.
+pub fn depth_of(h: &mmkt::Histogram) -> Option<(f64, Vec<(u32, f64)>)> {
+    h.copy_depth().map(|cd| summary(&cd))
 }
 
-/// A histogram's k-mers by count (counts above 0), and the highest count.
-fn by_count(hist: &[(u32, i64)]) -> (HashMap<u32, f64>, u32) {
-    let mut h: HashMap<u32, f64> = HashMap::new();
-    let mut top = 0;
-    for &(c, n) in hist {
-        if c > 0 && n > 0 {
-            *h.entry(c).or_default() += n as f64;
-            top = top.max(c);
-        }
-    }
-    (h, top)
+fn summary(cd: &mmkt::peaks::CopyDepth) -> (f64, Vec<(u32, f64)>) {
+    (cd.depth * cd.highest_multiple(ALL_COPIES) as f64, cd.peaks.iter().map(|(p, _)| (p.count, p.height)).collect())
 }
 
-/// The end of the error valley: the first count whose next is no lower.
-fn valley(h: &HashMap<u32, f64>) -> i64 {
-    let get = |x: i64| if x < 1 { 0.0 } else { h.get(&(x as u32)).copied().unwrap_or(0.0) };
-    let mut valley = 1i64;
-    while get(valley + 1) < get(valley) && get(valley + 1) > 0.0 {
+/// A histogram's k-mer instances (count x k-mers) in all, and those above its
+/// error valley (past the first count whose next is no lower).
+fn instances(h: &mmkt::Histogram) -> (f64, f64) {
+    let mut u = h.clone();
+    u.set_unique(true);
+    let n = |c: u32| u.get(c).max(0) as f64;
+    let mut valley = u.low().max(1);
+    while valley < u.high() && n(valley + 1) < n(valley) && n(valley + 1) > 0.0 {
         valley += 1;
     }
-    valley
+    let all: f64 = u.iter().map(|(c, x)| c as f64 * x.max(0) as f64).sum();
+    let solid: f64 = u.iter().filter(|&(c, _)| c > valley).map(|(c, x)| c as f64 * x.max(0) as f64).sum();
+    (all, solid)
 }
 
 /// Least share of a histogram's k-mer instances (count x k-mers) above its
@@ -828,22 +786,20 @@ pub const SOLID_SHARE: f64 = 0.5;
 /// k-mers raise that ratio a little (to 1.15 in the pilot's genomes).
 pub const SIZE_RATIO: f64 = 2.0;
 
-/// The depth over both haplotypes from a histogram ([`depth_of_peaks`] of its
-/// [`peaks`]) and the peaks, or why it gives none: fewer than
-/// [`SOLID_SHARE`] of its k-mer instances lie above the error valley, or,
-/// with the nuclear assembly's length `size`, no peak lies within
-/// [`SIZE_RATIO`] of the instances above the valley over it (the peaks'
-/// depth if within, else the highest peak that is).
-pub fn histogram_depth(hist: &[(u32, i64)], size: Option<u64>) -> std::result::Result<(f64, Vec<(u32, f64)>), String> {
-    let (h, _) = by_count(hist);
-    let v = valley(&h);
-    let all: f64 = h.iter().map(|(&c, &n)| c as f64 * n).sum();
-    let solid: f64 = h.iter().filter(|&(&c, _)| c as i64 > v).map(|(&c, &n)| c as f64 * n).sum();
+/// The depth over all copies from a histogram ([`depth_of`]) and its peaks,
+/// or why it gives none: fewer than [`SOLID_SHARE`] of its k-mer instances
+/// lie above the error valley, it has no peak, or, with the nuclear
+/// assembly's length `size`, none of the peaks lies within [`SIZE_RATIO`] of
+/// the instances above the valley over it (the depth if within, else the
+/// highest peak that is: its multiple of the depth of one copy, or its top
+/// if on none).
+pub fn histogram_depth(h: &mmkt::Histogram, size: Option<u64>) -> std::result::Result<(f64, Vec<(u32, f64)>), String> {
+    let (all, solid) = instances(h);
     if all <= 0.0 || solid < SOLID_SHARE * all {
-        return Err(format!("only {:.0}% of its k-mer instances lie above its error valley (at {v}), so it has no clear peak", 100.0 * solid / all.max(1.0)));
+        return Err(format!("only {:.0}% of its k-mer instances lie above its error valley, so it has no clear peak", 100.0 * solid / all.max(1.0)));
     }
-    let p = peaks(hist);
-    let d = depth_of_peaks(&p).ok_or_else(|| "it has no peak".to_string())?;
+    let cd = h.copy_depth().ok_or_else(|| "it has no peak".to_string())?;
+    let (d, p) = summary(&cd);
     let Some(size) = size.filter(|&s| s > 0) else {
         return Ok((d, p));
     };
@@ -852,21 +808,37 @@ pub fn histogram_depth(hist: &[(u32, i64)], size: Option<u64>) -> std::result::R
     if near(d) {
         return Ok((d, p));
     }
-    match p.iter().copied().filter(|q| near(q.0 as f64)).max_by(|a, b| a.1.total_cmp(&b.1)) {
-        Some(q) => Ok((q.0 as f64, p)),
+    let at = cd.peaks.iter().map(|(q, m)| (m.map_or(q.at, |m| cd.depth * m as f64), q.height));
+    match at.filter(|x| near(x.0)).max_by(|a, b| a.1.total_cmp(&b.1)) {
+        Some((x, _)) => Ok((x, p)),
         None => Err(format!("its peaks ({}) lie more than {SIZE_RATIO}-fold from its k-mers over the assembly's length ({expect:.1})", p.iter().map(|q| q.0.to_string()).collect::<Vec<_>>().join(", "))),
     }
 }
 
-/// The depth over both haplotypes from a histogram's [`peaks`]: the highest
-/// peak, or the peak at about twice it (within 15%) when that one is at
-/// least a quarter as high: then the highest held the k-mers on one
-/// haplotype, as in a heterozygous genome. (A peak at twice the depth of
-/// both is the genome's duplicated k-mers, and lower.)
-pub fn depth_of_peaks(peaks: &[(u32, f64)]) -> Option<f64> {
-    let top = peaks.iter().copied().max_by(|a, b| a.1.total_cmp(&b.1))?;
-    let twice = peaks.iter().copied().filter(|p| (p.0 as f64 - 2.0 * top.0 as f64).abs() <= 0.15 * 2.0 * top.0 as f64 && p.1 >= 0.25).max_by(|a, b| a.1.total_cmp(&b.1));
-    Some(twice.unwrap_or(top).0 as f64)
+/// A histogram of `k`-mers made in memory from (count, distinct k-mers)
+/// pairs (counts of 0 left out), through mmkt's reader of FastK's `.hist`
+/// layout: `k`, `low` (1), `high` (one past the highest count), the
+/// instances of the two end entries, then the k-mers at each count.
+pub(crate) fn histogram_of(k: usize, counts: impl IntoIterator<Item = (u32, i64)>) -> mmkt::Histogram {
+    const HIGH: u32 = mmkt::MAX_COUNT as u32;
+    let mut by: BTreeMap<u32, i64> = BTreeMap::new();
+    for (c, n) in counts {
+        if c > 0 && n > 0 {
+            *by.entry(c.min(HIGH)).or_default() += n;
+        }
+    }
+    let high = by.keys().next_back().map_or(2, |&c| (c + 1).clamp(2, HIGH));
+    let n = |c: u32| by.get(&c).copied().unwrap_or(0);
+    let mut buf = Vec::with_capacity(28 + 8 * high as usize);
+    buf.extend_from_slice(&(k as i32).to_le_bytes());
+    buf.extend_from_slice(&1i32.to_le_bytes());
+    buf.extend_from_slice(&(high as i32).to_le_bytes());
+    buf.extend_from_slice(&n(1).to_le_bytes());
+    buf.extend_from_slice(&(by.range(high..).map(|(&c, &x)| c as i64 * x).sum::<i64>()).to_le_bytes());
+    for c in 1..=high {
+        buf.extend_from_slice(&n(c).to_le_bytes());
+    }
+    mmkt::Histogram::read_from(&mut buf.as_slice()).expect("a histogram in FastK's layout")
 }
 
 /// The median of some counts.
@@ -1078,8 +1050,7 @@ pub fn profiles(
     let depth = if let Some(d) = reads.depth {
         Depth { both: d, from: "given", peaks: Vec::new() }
     } else if let Some(h) = &hist {
-        let hv: Vec<(u32, i64)> = h.iter().collect();
-        let (both, p) = histogram_depth(&hv, None).map_err(|why| Error::Invalid(format!("the reads' k-mer histogram gives no depth: {why}; give the depth")))?;
+        let (both, p) = histogram_depth(h, None).map_err(|why| Error::Invalid(format!("the reads' k-mer histogram gives no depth: {why}; give the depth")))?;
         Depth { both, from: "histogram", peaks: p }
     } else {
         return Err(Error::Invalid("without a nuclear assembly the nuclear depth comes from the table's histogram: give a table with its .hist, or the depth".into()));
@@ -1089,7 +1060,7 @@ pub fn profiles(
     pool.install(|| keys.par_sort_unstable());
     keys.dedup();
     let counts = read_counts(reads, table.as_ref(), &keys, k, threads, &pool)?;
-    let copies = genome_counts(genomes, &keys, k, &pool);
+    let copies = genome_counts(genomes, &keys, k, threads)?;
     let nc = genomes.len();
     let profiles = windows
         .iter()
@@ -1132,10 +1103,7 @@ pub fn gather_with(comps: &Compartments, matches: &[Match], events: &[Event], re
 
     // the depth from the histogram, if it gives one
     let from_hist = match (&reads.depth, &hist) {
-        (None, Some(h)) => {
-            let hv: Vec<(u32, i64)> = h.iter().collect();
-            Some(histogram_depth(&hv, Some(comps.nuclear().genome.total_len())))
-        }
+        (None, Some(h)) => Some(histogram_depth(h, Some(comps.nuclear().genome.total_len()))),
         _ => None,
     };
     if let Some(Err(why)) = &from_hist {
@@ -1209,7 +1177,7 @@ pub fn gather_with(comps: &Compartments, matches: &[Match], events: &[Event], re
     asm_keys.dedup();
     let counts = read_counts(reads, table.as_ref(), &keys, k, threads, &pool)?;
     let nc = comps.list.len();
-    let copies = assembly_counts(comps, &asm_keys, k, &pool);
+    let copies = assembly_counts(comps, &asm_keys, k, threads)?;
     let count_of = |x: u128| keys.binary_search(&x).ok().map(|i| counts[i] as u32);
     let copies_of = |x: u128| asm_keys.binary_search(&x).ok().map(|i| &copies[i * nc..(i + 1) * nc]);
 
@@ -1226,9 +1194,7 @@ pub fn gather_with(comps: &Compartments, matches: &[Match], events: &[Event], re
                 *by.entry(c).or_default() += 1;
             }
         }
-        let hv: Vec<(u32, i64)> = by.into_iter().collect();
-        let p = peaks(&hv);
-        let both = depth_of_peaks(&p).ok_or_else(|| Error::Invalid("the sampled nuclear k-mers' counts have no peak: give the depth".into()))?;
+        let (both, p) = depth_of(&histogram_of(k, by)).ok_or_else(|| Error::Invalid("the sampled nuclear k-mers' counts have no peak: give the depth".into()))?;
         // where the histogram had a say and was set aside, the table says so
         Depth { both, from: if from_hist.is_some() { "sample, histogram unclear" } else { "sample" }, peaks: p }
     };
@@ -1341,38 +1307,55 @@ mod tests {
     }
 
     /// A histogram with Poisson-like peaks at `means`, of heights `heights`, over an error tail.
-    fn hist(means: &[f64], heights: &[f64]) -> Vec<(u32, i64)> {
-        (1..2000u32)
-            .map(|c| {
+    fn hist(means: &[f64], heights: &[f64]) -> mmkt::Histogram {
+        histogram_of(
+            31,
+            (1..2000u32).map(|c| {
                 let x = c as f64;
                 let err = 1e7 * (-x / 1.5).exp();
                 let peaks: f64 = means.iter().zip(heights).map(|(&m, &h)| h * (-(x - m).powi(2) / (2.0 * m)).exp()).sum();
                 (c, (err + peaks) as i64)
-            })
-            .collect()
+            }),
+        )
+    }
+
+    /// Whether a depth is within half a count of `want`.
+    fn about(got: Option<f64>, want: f64) -> bool {
+        got.is_some_and(|d| (d - want).abs() <= 0.5)
+    }
+
+    #[test]
+    fn a_histogram_made_in_memory_is_the_one_given() {
+        let h = histogram_of(31, [(1, 10), (2, 4), (40, 7), (0, 5), (3, 0)]);
+        assert_eq!((h.k(), h.low(), h.high()), (31, 1, 41));
+        assert_eq!(h.iter().filter(|x| x.1 > 0).collect::<Vec<_>>(), [(1, 10), (2, 4), (40, 7)]);
+        assert_eq!((h.distinct(), h.instances()), (21, 10 + 8 + 280));
     }
 
     #[test]
     fn depth_from_peaks_as_in_the_pilot_genomes() {
+        let depth = |h: &mmkt::Histogram| depth_of(h).map(|x| x.0);
         // inbred Arabidopsis: one peak, at 78
-        assert_eq!(depth_of_peaks(&peaks(&hist(&[78.0], &[1e6]))), Some(78.0));
+        assert!(about(depth(&hist(&[78.0], &[1e6])), 78.0));
         // carrot, 1.5% heterozygous: 26 the highest, 52 about half as high: both haplotypes at 52
-        let p = peaks(&hist(&[26.0, 52.0], &[1e6, 5.3e5]));
+        let h = hist(&[26.0, 52.0], &[1e6, 5.3e5]);
+        let p = depth_of(&h).unwrap().1;
         assert_eq!(p.iter().map(|x| x.0).collect::<Vec<_>>(), [26, 52], "{p:?}");
-        assert_eq!(depth_of_peaks(&p), Some(52.0));
+        assert!(about(depth(&h), 52.0), "{:?}", depth(&h));
         // Rhinanthus: 36 the highest, a small duplication peak at 70: 36
-        assert_eq!(depth_of_peaks(&peaks(&hist(&[36.0, 70.0], &[1e6, 6.6e4]))), Some(36.0));
+        assert!(about(depth(&hist(&[36.0, 70.0], &[1e6, 6.6e4])), 36.0));
         // sycamore: 16 and 31 nearly as high, duplications at 62: 31
-        assert_eq!(depth_of_peaks(&peaks(&hist(&[16.0, 31.0, 62.0], &[1e6, 9.5e5, 8.6e4]))), Some(31.0));
-        assert_eq!(depth_of_peaks(&[]), None);
+        assert!(about(depth(&hist(&[16.0, 31.0, 62.0], &[1e6, 9.5e5, 8.6e4])), 31.0), "{:?}", depth(&hist(&[16.0, 31.0, 62.0], &[1e6, 9.5e5, 8.6e4])));
+        // a tetraploid with a peak on every copy, the four-copy peak the highest: 4 x 20
+        assert!(about(depth(&hist(&[20.0, 40.0, 60.0, 80.0], &[3e5, 3e5, 3e5, 1e6])), 80.0));
+        // the errors alone: no peak
+        assert_eq!(depth(&hist(&[], &[])), None);
     }
 
     /// The assembly length at which a histogram's k-mers above its error
     /// valley give `depth`.
-    fn size_for(h: &[(u32, i64)], depth: f64) -> u64 {
-        let (m, _) = by_count(h);
-        let v = valley(&m);
-        (h.iter().filter(|x| x.0 as i64 > v).map(|x| x.0 as f64 * x.1 as f64).sum::<f64>() / depth) as u64
+    fn size_for(h: &mmkt::Histogram, depth: f64) -> u64 {
+        (instances(h).1 / depth) as u64
     }
 
     #[test]
@@ -1380,8 +1363,8 @@ mod tests {
         // the pilot genomes as before, with and without their assembly's length
         for (means, heights, d) in [(&[78.0][..], &[1e6][..], 78.0), (&[26.0, 52.0], &[1e6, 5.3e5], 52.0), (&[16.0, 31.0, 62.0], &[1e6, 9.5e5, 8.6e4], 31.0)] {
             let h = hist(means, heights);
-            assert_eq!(histogram_depth(&h, None).map(|x| x.0), Ok(d));
-            assert_eq!(histogram_depth(&h, Some(size_for(&h, 1.15 * d))).map(|x| x.0), Ok(d));
+            assert!(about(histogram_depth(&h, None).ok().map(|x| x.0), d));
+            assert!(about(histogram_depth(&h, Some(size_for(&h, 1.15 * d))).ok().map(|x| x.0), d));
         }
         // a fern read at about 6-fold (Vandenboschia): the counts fall from 1
         // as errors and single-copy k-mers merge, and the first rise is a
@@ -1391,25 +1374,78 @@ mod tests {
         let first = [
             5373, 2583, 1313, 643, 315, 166, 96, 62, 44, 33, 26, 21, 17, 15, 13, 11, 10, 8, 7, 7, 6, 5, 5, 5, 4, 4, 4, 3, 3, 3, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2,
         ];
-        let fern: Vec<(u32, i64)> = (1..2000u32)
-            .map(|c| {
+        let fern = histogram_of(
+            31,
+            (1..2000u32).map(|c| {
                 let x = c as f64;
                 let base = if c <= 40 { first[c as usize - 1] as f64 * 1e6 - 1e3 * x } else { 2e6 * (40.0 / x).powi(2) };
                 (c, (base + 2e5 * (-(x - 176.0).powi(2) / 352.0).exp()) as i64)
-            })
-            .collect();
-        assert!(depth_of_peaks(&peaks(&fern)).is_some_and(|d| (170.0..=180.0).contains(&d)), "the peaks alone are fooled");
+            }),
+        );
         let why = histogram_depth(&fern, None).unwrap_err();
         assert!(why.contains("error valley"), "{why}");
-        // two peaks, the highest a quarter of the other's count: the
-        // assembly's length picks the one its k-mers give (an orchid's 19 and 72)
+        // two peaks, the highest a quarter of the other's count and on no
+        // multiple of it: the assembly's length picks the one its k-mers give
         let h = hist(&[19.0, 72.0], &[1e6, 7e5]);
-        assert_eq!(depth_of_peaks(&peaks(&h)), Some(19.0));
-        assert_eq!(histogram_depth(&h, Some(size_for(&h, 75.0))).map(|x| x.0), Ok(72.0));
-        assert_eq!(histogram_depth(&h, Some(size_for(&h, 25.0))).map(|x| x.0), Ok(19.0));
+        assert!(about(depth_of(&h).map(|x| x.0), 19.0));
+        assert!(about(histogram_depth(&h, Some(size_for(&h, 75.0))).ok().map(|x| x.0), 72.0));
+        assert!(about(histogram_depth(&h, Some(size_for(&h, 25.0))).ok().map(|x| x.0), 19.0));
         // no peak near what the k-mers over the assembly give
         let why = histogram_depth(&h, Some(size_for(&h, 300.0))).unwrap_err();
         assert!(why.contains("19, 72"), "{why}");
+    }
+
+    #[test]
+    fn assembly_counts_are_each_k_mer_once_whatever_the_pieces() {
+        // random sequences with lowercase and an N run, two circular (one shorter than k), and
+        // a tandem repeat, counted in pieces of 50 bases and batches of 120 against a plain count
+        let k = 11;
+        let mut seed = 11u64;
+        let mut rnd = |n: u64| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) % n
+        };
+        let mut seq = |n: usize| -> Vec<u8> { (0..n).map(|_| b"ACGTacgt"[rnd(8) as usize]).collect() };
+        let mut a = seq(400);
+        a[100..105].fill(b'N');
+        let (b, c) = (seq(37), seq(5));
+        let repeat = b"ACGTTGCAACG".repeat(30);
+        let absent = seq(k);
+        let g1 = mmat::Genome::from_seqs([("a", a.clone()), ("b", b.clone()), ("c", c.clone())]);
+        let g2 = mmat::Genome::from_seqs([("r", repeat.clone())]);
+        let genomes: [(&mmat::Genome, &[bool]); 2] = [(&g1, &[false, true, true]), (&g2, &[false])];
+        let plain = |s: &[u8], circular: bool, out: &mut HashMap<u128, u32>| {
+            let mut v: Vec<u8> = s.iter().map(|&x| code(x)).collect();
+            if circular {
+                v.extend(v[..(k - 1).min(s.len())].to_vec());
+            }
+            for i in 0..v.len().saturating_sub(k - 1) {
+                if let Some(x) = canonical_at(&v, i, k) {
+                    *out.entry(x).or_default() += 1;
+                }
+            }
+        };
+        let mut want: [HashMap<u128, u32>; 2] = Default::default();
+        plain(&a, false, &mut want[0]);
+        plain(&b, true, &mut want[0]);
+        plain(&c, true, &mut want[0]);
+        plain(&repeat, false, &mut want[1]);
+        let mut keys: Vec<u128> = want.iter().flat_map(|m| m.keys().copied()).collect();
+        let x = canonical_at(&absent.iter().map(|&x| code(x)).collect::<Vec<_>>(), 0, k).unwrap();
+        if !want.iter().any(|m| m.contains_key(&x)) {
+            keys.push(x);
+        }
+        keys.sort_unstable();
+        keys.dedup();
+        assert!(want[1].values().any(|&n| n >= 20), "the repeat's k-mers occur many times");
+        let got = genome_counts_in(&genomes, &keys, k, 2, 50, 120).unwrap();
+        for (i, x) in keys.iter().enumerate() {
+            for g in 0..2 {
+                assert_eq!(got[i * 2 + g], want[g].get(x).copied().unwrap_or(0), "key {i} in genome {g}");
+            }
+        }
+        assert_eq!(genome_counts(&genomes, &keys, k, 1).unwrap(), got);
+        assert_eq!(genome_counts(&genomes, &[], k, 1).unwrap(), Vec::<u32>::new());
     }
 
     #[test]

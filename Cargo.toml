@@ -18,7 +18,7 @@ exclude = ["bench/", "docs/", "data/", "test/", "test2/", "target/"]
 mmat = { path = "../mmat", version = "0.2", default-features = false }
 mmft = { version = "0.7", default-features = false, features = ["zstd"] }
 # read k-mer tables (FastK's .ktab and .hist) and counts of chosen k-mers in reads
-mmkt = { version = "0.2", default-features = false }
+mmkt = { version = "0.3", default-features = false }
 # organelle assembly graphs (GFA): isoform joins and side paths
 gfatk = { version = "0.9", default-features = false }
 # path dependency until mmhm is on crates.io: nhmmscan for organelle genes

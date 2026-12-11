@@ -1,6 +1,6 @@
 genome	planted	found	unsupported	planted_support	planted_joins_tested	planted_joins_unsupported	planted_joins_other	junctions	unsupported_away	other_events	other_support	negctl_s
-ath	70	64	61	unsupported:61,all_copies:2,some_copies:1	114	114	-	5470	0	1461	unsupported:1079,repeated:131,all_copies:125,both_haplotypes:106,mixed:19,some_copies:1	144.61
-carrot	70	63	58	unsupported:58,all_copies:5	116	116	-	17960	2	5461	unsupported:3471,one_haplotype:573,both_haplotypes:500,all_copies:455,mixed:286,excess_copies:105,repeated:60,some_copies:6,low:5	330.35
-rhinanthus	70	64	52	unsupported:52,mixed:4,all_copies:3,repeated:3,excess_copies:1,both_haplotypes:1	97	97	-	473890	0	85751	unsupported:81971,repeated:2108,both_haplotypes:1212,mixed:227,all_copies:101,excess_copies:50,one_haplotype:44,some_copies:38	1817.44
-acer	70	65	62	unsupported:62,all_copies:3	129	129	-	81018	0	29705	unsupported:24794,both_haplotypes:1239,repeated:1196,mixed:919,all_copies:876,one_haplotype:519,excess_copies:123,low:32,some_copies:7	439.30
-swan	24	22	21	unsupported:21,both_haplotypes:1	42	42	-	312	0	131	unsupported:123,both_haplotypes:6,mixed:2	192.22
+ath	70	64	61	unsupported:61,all_copies:2,some_copies:1	114	114	-	5488	0	1461	unsupported:1079,repeated:131,all_copies:125,both_haplotypes:106,mixed:19,some_copies:1	122.57
+carrot	70	63	58	unsupported:58,all_copies:5	116	116	-	17580	2	5461	unsupported:3472,one_haplotype:572,both_haplotypes:500,all_copies:455,mixed:286,excess_copies:103,repeated:62,some_copies:6,low:5	364.66
+rhinanthus	70	64	52	unsupported:52,mixed:4,all_copies:3,repeated:3,excess_copies:1,both_haplotypes:1	97	97	-	473914	0	85751	unsupported:81973,repeated:2107,both_haplotypes:1193,mixed:244,all_copies:101,excess_copies:51,one_haplotype:44,some_copies:38	1378.19
+acer	70	65	62	unsupported:62,all_copies:3	129	129	-	81070	0	29705	unsupported:24795,both_haplotypes:1241,repeated:1184,mixed:913,all_copies:879,one_haplotype:518,excess_copies:136,low:32,some_copies:7	608.46
+swan	24	22	21	unsupported:21,both_haplotypes:1	42	42	-	312	0	131	unsupported:123,both_haplotypes:6,mixed:2	174.83

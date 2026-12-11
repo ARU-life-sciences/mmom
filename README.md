@@ -189,12 +189,15 @@ compartment when that did, and both sides when the direction is unknown. At each
 breakpoint where the two copies stop matching (the alignment's end, moved on while the bases past
 it still match, up to 50), and counts in the reads the k - 1 k-mers that cross it, 100 k-mers on
 each side beyond a 20-base margin (the flank's and the insert's median), and the crossing and flank
-k-mers' copies in the assembly, by compartment. Nothing is mapped.
+k-mers' copies in the assembly, by compartment (mmkt's `Counter::count_set_seqs`). Nothing is
+mapped.
 
 `--kmers` takes a FastK or mmkt table (`NAME.ktab`, its `NAME.hist` beside it); ToL keeps a HiFi
-k31 table for every species (`tol -k ID`). The nuclear depth over both haplotypes comes from the
-histogram's peaks: the highest, or the one at twice it when that is at least a quarter as high (a
-heterozygous genome's). The histogram must hold at least half its k-mers above its error valley,
+k31 table for every species (`tol -k ID`). The nuclear depth over all the genome's copies (both
+haplotypes in a diploid) comes from the histogram's peaks, through mmkt's `Histogram::copy_depth`:
+the depth of one copy, the peak that puts the others on its whole multiples whatever the ploidy,
+times the highest multiple with a peak at least a quarter as high as the highest (in a heterozygous
+genome, twice the heterozygous peak). The histogram must hold at least half its k-mers above its error valley,
 and in a scan the peak must lie within twice the k-mers per assembled base; otherwise the scan takes
 the depth from sampled k-mers as below (`reads.tsv` says why) and `mmom graph` asks for `--depth`.
 `--reads` takes FASTA, FASTQ, SAM, BAM or CRAM, and counts only the k-mers

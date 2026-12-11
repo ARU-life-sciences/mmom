@@ -430,9 +430,9 @@ dependencies = [
 
 [[package]]
 name = "mmkt"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5c6a791f1091a56e7ae0a5031967762037a93e320df4ec18debc6bdbbc93247e"
+checksum = "44f4244ec0c1576a2762552a5a147f84b1f1ee263adefe2057a5b269db860815"
 dependencies = [
  "anyhow",
  "libc",
