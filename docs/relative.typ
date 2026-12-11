@@ -281,6 +281,12 @@ extrapolating beyond the data. So an end of the interval past the youngest or ol
 open (`-` in `relatives.tsv`; here 0.16 or more), both ends are open where more than 2.5% of
 resamples place no split, and a split that itself lies past the events is not placed.
 
+Nematodes are the limit on the other side. Of 23 ToL nematodes, 12 have no NUMT and none more than
+five, and ToL's *Caenorhabditis* are too far apart for the test: tested against each of 17
+congeners, the three with most NUMTs anchor 4 of 174 nuclear sites (flanks differing by 0.29),
+though every mitochondrial side is filled. mmom then simply makes no call; dating nematode NUMTs
+needs sister species from outside ToL's releases.
+
 == Sites with other DNA in the relative
 
 The largest young NUMTs were the ones the relative left unsettled. The red squirrel's youngest,

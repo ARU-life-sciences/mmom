@@ -113,6 +113,24 @@ mitochondrion keeps its order.
   moderate. The split falls at 0.26, near the oldest events, and its bootstrap interval runs past
   the oldest (to 2.87 before open ends): mmom now reports it as 0.16 or more, `split_high` `-`.
 
+## Nematodes
+
+`nematode_scans.tsv`: plain scans of 23 ToL nematodes with the Nematoda gene set
+(`/software/team301/mmom-db/metazoa/Nematoda`; 4 to 21 s each, 2026-12-10): 18 *Caenorhabditis*,
+two *Panagrolaimus*, *Romanomermis nielseni*, *Acrobeloides maximus* and *Trichuris ovis*. Nematodes
+carry few NUMTs: none in 12 of them, at most 5 (*C. plicata*), nearly all under 400 bp. The largest
+is young, 10.8 kb at 98.9% in *C. dolens*, most of its 14 kb mitochondrion.
+
+`nematode_pairs.tsv`: the three *Caenorhabditis* with most NUMTs (*C. plicata*, *C. virilis*, *C.
+dolens*) against each of the 17 others, and *P. superbus* against *P. detritophagus*, with `mmom
+relative`. Of 174 nuclear sites in 52 pairs, 137 find no anchor and 33 one side only: these species
+are too far apart for the flanks to align over 500 bases, and where they do (3 pairs) they differ
+by 0.29 to 0.30. The three empty sites (*C. dolens*'s 10.8 kb NUMT against *C. quiockensis*, a
+100%-identity 108 bp NUMT of *C. virilis* against two others) give mito>nuclear, which the genes say
+too, but a relative that far away dates nothing. Every mitochondrial side is filled. No closer pair
+of nematodes with NUMTs is in ToL's releases; one would need sister species such as *C. briggsae*
+and *C. nigoni* from elsewhere.
+
 ## Sites with other DNA: the empty rule
 
 The squirrel's youngest NUMT was `unclear` because the grey squirrel has 4.9 kb of other DNA where
