@@ -92,15 +92,20 @@ as before (128/136).
   unresolved. Animal mitochondria don't take up nuclear DNA, so the kind is left out of the animal
   runs above, but a mitogenome assembled with a nuclear repeat in it, or a misjoined
   mitochondrial contig, looks the same. Its planted recall is 216/255 and the gate passes.
-- **Time.** Scans took 110-154 s for Arabidopsis, 218-223 s for carrot and 61-97 s for the squirrel
-  (NUMTs only), at peaks of 1.3-1.6 GB. Carrot's seed 3 took 1,305 s (1,569 s at 9391ffc). Its
-  planted P1, a 10.4 kb nuclear-in-mito copy of a scaffold holding the nuclear rDNA unit, puts
-  every rDNA array into events (4,338 gene calls on their nuclear side, 3,349 from the nuclear set), and
-  the nuclear set's scan of those events' host stretches (17.3 Mb) is most of the time. mmom used
-  to scan them a second time with the rRNA models alone, for the nucleus's own families carried
-  into the mitochondrion; it now takes those calls from the first scan, which on one node at four
-  threads took the run from 738 s to 554 s (541 s to 339 s with the rRNA-only nuclear set). The
-  squirrel runs with nuclear-in-mito took 286-473 s, on 113,287-251,402 alignments.
+- **Time.** Scans took 104-125 s for Arabidopsis, 147-252 s for carrot and 59-114 s for the squirrel
+  (NUMTs only), at peaks of 1.3-1.6 GB, each on whichever node LSF gave it. Carrot's seed 3 took 584 s
+  (1,305 s at 269459b). Its planted P1, a 10.4 kb nuclear-in-mito copy of a scaffold holding the
+  nuclear rDNA unit, puts every rDNA array into events (at 269459b, 4,338 gene calls on their nuclear
+  side, 3,349 from the nuclear set; now 2,424 and 1,435), and scanning those events' host stretches (17.3 Mb) with the
+  whole nuclear set was most of the time. mmom now scans an event's nuclear side only with the
+  nuclear models that match the organelle genes it carries, and where it carries a nuclear gene, as
+  these do, only the host stretch of the piece covering most of each such gene. On one node at four
+  threads the run took 190-198 s against 405-437 s at 269459b (the nucleus stage 102-110 s against
+  308-346 s). No planted call changed, but three of the arrays' own events (178-253 kb, 185-261
+  pieces) went from conflicting to NUMT+MTPT, weak: their genes line had voted nuclear on the rRNA
+  genes of every unit, 16-21 times the organelle side's, and one unit's gives 1.4-1.9 times, under
+  the 2 it needs. The squirrel runs with nuclear-in-mito took 255-651 s, on 113,287-251,402
+  alignments.
 
 `score.py`'s length bins were labelled as open-ended (`>=0 bp` for 0-300 bp); they now read
 `0-300 bp` ... `>=10000 bp`, in order. Counts are unchanged.

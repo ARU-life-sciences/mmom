@@ -17,10 +17,10 @@
 //! gene across its origin comes back whole. The nucleus is scanned only
 //! where it matters ([`call_nuclear`]): on the host side of a nuclear event
 //! below [`Options::homology_identity`] whose pieces carry organelle genes,
-//! with the nuclear set and the organelle families carried, which tells a
-//! nuclear gene homologous to an organelle's (18S rRNA and `rrn18`) from an
-//! old copy of the organelle's. Calls of at most [`Options::gene_evalue`]
-//! are kept.
+//! with the organelle families carried and the nuclear models that match
+//! those genes in their organelle, which tells a nuclear gene homologous to
+//! an organelle's (18S rRNA and `rrn18`) from an old copy of the
+//! organelle's. Calls of at most [`Options::gene_evalue`] are kept.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -132,9 +132,9 @@ pub fn call(comps: &Compartments, sets: &[(String, PathBuf)], opts: &Options) ->
 
 /// Scans the nucleus with its set (if one is given) where it matters: the
 /// host side of each nuclear event below [`Options::homology_identity`]
-/// whose pieces carry organelle genes (tRNAs left out), with the nuclear set
-/// and the families carried, so that the two compete. `genes` are the
-/// organelles' calls.
+/// whose pieces carry organelle genes (tRNAs left out), with the families
+/// carried and the nuclear models that match those genes (see [`plan`]), so
+/// that the two compete. `genes` are the organelles' calls.
 pub fn call_nuclear(
     comps: &Compartments,
     sets: &[(String, PathBuf)],
@@ -146,64 +146,53 @@ pub fn call_nuclear(
     let Some(nc) = comps.find(crate::NUCLEAR) else { return Ok((Vec::new(), None)) };
     let Some((_, path)) = sets.iter().find(|(n, _)| crate::compartment::canonical(n) == crate::NUCLEAR) else { return Ok((Vec::new(), None)) };
     let nuclear = models(path)?;
-    // the host stretches, by the organelle families (set, name) they carry
-    let mut groups: BTreeMap<Vec<(usize, String)>, Vec<Stretch>> = BTreeMap::new();
-    for e in events.iter().filter(|e| e.host == nc && e.identity() < opts.homology_identity) {
-        let mut families = BTreeSet::new();
-        for &i in &e.pieces {
-            let a = &matches[i].a;
-            let len = comps.seq_len(a.comp, a.seq);
-            for g in genes.iter().filter(|g| g.place.comp == a.comp && g.place.seq == a.seq && !g.is_trna()) {
-                if overlap(&g.place, a, len) > 0 {
-                    families.insert((g.set, g.family.clone()));
-                }
-            }
-        }
-        if !families.is_empty() {
-            groups.entry(families.into_iter().collect()).or_default().push((e.seq, e.start, e.end));
-        }
-    }
     let pool = pool(opts)?;
+    // the nuclear models that match the carried organelle genes, scanned over those genes' places
+    let carried: BTreeSet<usize> = events
+        .iter()
+        .filter(|e| e.host == nc && e.identity() < opts.homology_identity)
+        .flat_map(|e| e.pieces.iter().flat_map(|&i| carried_genes(comps, &matches[i].a, genes, nc)))
+        .filter(|&g| genes[g].set != nc)
+        .collect();
+    let mut places: BTreeMap<usize, Vec<Stretch>> = BTreeMap::new();
+    for &g in &carried {
+        let p = &genes[g].place;
+        places.entry(p.comp).or_default().push((p.seq, p.start, p.end));
+    }
+    let mut echoes = Vec::new();
+    for (c, regions) in places {
+        echoes.extend(scan_raw(&pool, comps, c, &nuclear, nc, path, &merge(regions))?);
+    }
     let mut read: BTreeMap<usize, (&Path, Vec<mmhm::Hmm>)> = BTreeMap::new();
     let mut calls = Vec::new();
-    for (families, mut regions) in groups {
-        regions.sort_unstable();
-        let mut merged: Vec<(usize, u64, u64)> = Vec::new();
-        for (s, a, b) in regions {
-            match merged.last_mut() {
-                Some(m) if m.0 == s && a <= m.2 => m.2 = m.2.max(b),
-                _ => merged.push((s, a, b)),
-            }
+    for ((families, names), regions) in plan(comps, events, matches, genes, &echoes, nc, opts) {
+        let regions = merge(regions);
+        if !names.is_empty() {
+            let chosen: Vec<mmhm::Hmm> = nuclear.iter().filter(|h| names.binary_search(&h.name).is_ok()).cloned().collect();
+            // nhmmscan's E-values count the models scanned together: give these the whole set's,
+            // and the nucleus's own families carried into the organelle also theirs alone, as
+            // the organelles' families get
+            let whole = nuclear.len() as f64 / chosen.len() as f64;
+            let own: BTreeSet<&str> = families.iter().filter(|f| f.0 == nc).map(|f| f.1.as_str()).collect();
+            let alone = own.len() as f64 / chosen.len() as f64;
+            calls.extend(
+                scan_raw(&pool, comps, nc, &chosen, nc, path, &regions)?
+                    .into_iter()
+                    .map(|g| {
+                        let evalue = if own.contains(g.family.as_str()) { g.evalue * alone } else { g.evalue * whole };
+                        Gene { evalue, ..g }
+                    })
+                    .filter(|g| g.evalue <= opts.gene_evalue),
+            );
         }
-        let all = scan_raw(&pool, comps, nc, &nuclear, nc, path, &merged)?;
-        calls.extend(all.iter().filter(|g| g.evalue <= opts.gene_evalue).cloned());
-        for set in families.iter().map(|f| f.0).collect::<BTreeSet<_>>() {
-            if set == nc {
-                // the nucleus's own families (its rRNA in an organelle): the scan with the whole
-                // set has their hits, and nhmmscan's E-values count the models scanned together,
-                // so with these alone they are smaller by that ratio. Scanning again took minutes
-                // where an organelle held a nuclear rDNA unit and the nucleus long rDNA arrays
-                let names: BTreeSet<&str> = families.iter().filter(|f| f.0 == nc).map(|f| f.1.as_str()).collect();
-                let chosen = nuclear.iter().filter(|h| names.contains(h.name.as_str())).count();
-                if chosen == 0 {
-                    continue;
-                }
-                let ratio = chosen as f64 / nuclear.len() as f64;
-                calls.extend(
-                    all.iter()
-                        .filter(|g| names.contains(g.family.as_str()))
-                        .map(|g| Gene { evalue: g.evalue * ratio, ..g.clone() })
-                        .filter(|g| g.evalue <= opts.gene_evalue),
-                );
-                continue;
-            }
+        for set in families.iter().map(|f| f.0).filter(|&c| c != nc).collect::<BTreeSet<_>>() {
             if let std::collections::btree_map::Entry::Vacant(v) = read.entry(set) {
                 let Some((_, p)) = sets.iter().find(|(n, _)| comps.find(&crate::compartment::canonical(n)) == Some(set)) else { continue };
                 v.insert((p, models(p)?));
             }
             let (p, hmms) = &read[&set];
             let chosen: Vec<mmhm::Hmm> = hmms.iter().filter(|h| families.binary_search(&(set, h.name.clone())).is_ok()).cloned().collect();
-            calls.extend(scan_regions(&pool, comps, nc, &chosen, set, p, &merged, opts)?);
+            calls.extend(scan_regions(&pool, comps, nc, &chosen, set, p, &regions, opts)?);
         }
     }
     let mut calls = best(comps, calls);
@@ -213,6 +202,94 @@ pub fn call_nuclear(
 
 /// A stretch of a compartment to scan: sequence, start, end.
 type Stretch = (usize, u64, u64);
+
+/// The nucleus's stretches to scan, by the organelle families (set, name)
+/// and the nuclear models to scan them with.
+type Plan = BTreeMap<(Vec<(usize, String)>, Vec<String>), Vec<Stretch>>;
+
+/// Stretches sorted, with those that overlap joined.
+fn merge(mut regions: Vec<Stretch>) -> Vec<Stretch> {
+    regions.sort_unstable();
+    let mut merged: Vec<Stretch> = Vec::new();
+    for (s, a, b) in regions {
+        match merged.last_mut() {
+            Some(m) if m.0 == s && a <= m.2 => m.2 = m.2.max(b),
+            _ => merged.push((s, a, b)),
+        }
+    }
+    merged
+}
+
+/// The organelle genes (indices into `genes`; tRNAs left out) under an
+/// alignment's organelle side, with those of the nucleus's set `nc`.
+fn carried_genes<'a>(comps: &'a Compartments, a: &'a Side, genes: &'a [Gene], nc: usize) -> impl Iterator<Item = usize> + 'a {
+    let len = comps.seq_len(a.comp, a.seq);
+    genes.iter().enumerate().filter(move |(_, g)| a.comp != nc && g.place.comp == a.comp && g.place.seq == a.seq && !g.is_trna() && overlap(&g.place, a, len) > 0).map(|(i, _)| i)
+}
+
+/// What to scan the nucleus with, and where: the host stretches of nuclear
+/// events below [`Options::homology_identity`] whose pieces carry organelle
+/// genes, by the organelle families they carry (set, name) and the nuclear
+/// models that match those genes in their organelle (`echoes`: the nuclear
+/// set's calls over the genes' places, at any E-value nhmmscan reports), so
+/// a nuclear gene is only asked to explain what it could be homologous to.
+/// Where the pieces carry a gene of the nucleus's own set in the organelle
+/// (a nuclear rDNA unit in a mitochondrion) that gene's model is scanned
+/// too, and only the host stretch of the piece that covers most of each
+/// carried gene: such a stretch matches every unit of a tandem array, and
+/// one unit says what all of them would (the host's own copy of the gene,
+/// the genes line's evidence that the nucleus gave it).
+fn plan(
+    comps: &Compartments,
+    events: &[crate::Event],
+    matches: &[crate::Match],
+    genes: &[Gene],
+    echoes: &[Gene],
+    nc: usize,
+    opts: &Options,
+) -> Plan {
+    let mut out = Plan::new();
+    for e in events.iter().filter(|e| e.host == nc && e.identity() < opts.homology_identity) {
+        let mut families = BTreeSet::new();
+        let mut names = BTreeSet::new();
+        // per carried gene, the piece that covers most of it: (bases, piece)
+        let mut cover: BTreeMap<usize, (u64, usize)> = BTreeMap::new();
+        let mut nuclear_inside = false;
+        for &i in &e.pieces {
+            let a = &matches[i].a;
+            for gi in carried_genes(comps, a, genes, nc) {
+                let g = &genes[gi];
+                let len = comps.seq_len(g.place.comp, g.place.seq);
+                let bp = overlap(&g.place, a, len);
+                if cover.get(&gi).is_none_or(|&(b, _)| bp > b) {
+                    cover.insert(gi, (bp, i));
+                }
+                families.insert((g.set, g.family.clone()));
+                if g.set == nc {
+                    nuclear_inside = true;
+                    names.insert(g.family.clone());
+                    continue;
+                }
+                for x in echoes.iter().filter(|x| x.place.comp == g.place.comp && x.place.seq == g.place.seq) {
+                    if overlap(&x.place, &g.place, len) > 0 {
+                        names.insert(x.family.clone());
+                    }
+                }
+            }
+        }
+        if families.is_empty() {
+            continue;
+        }
+        let stretches = out.entry((families.into_iter().collect(), names.into_iter().collect())).or_default();
+        if nuclear_inside {
+            let pieces: BTreeSet<usize> = cover.values().map(|&(_, i)| i).collect();
+            stretches.extend(pieces.into_iter().map(|i| (matches[i].b.seq, matches[i].b.start, matches[i].b.end)));
+        } else {
+            stretches.push((e.seq, e.start, e.end));
+        }
+    }
+    out
+}
 
 fn pool(opts: &Options) -> Result<rayon::ThreadPool> {
     let threads = if opts.threads == 0 { mmat::default_threads() } else { opts.threads };
@@ -374,6 +451,97 @@ pub fn overlap(a: &Side, b: &Side, len: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::compartment::{Compartment, Source};
+    use crate::event::events;
+    use crate::{Folds, Match};
+    use mmat::Genome;
+
+    const NUC: usize = 0;
+    const MT: usize = 1;
+    const PT: usize = 2;
+
+    fn comps() -> Compartments {
+        let nuc = Genome::from_seqs([("chr1", "A".repeat(100_000))]);
+        let mt = Genome::from_seqs([("mt", "A".repeat(10_000))]);
+        let pt = Genome::from_seqs([("pt", "A".repeat(8_000))]);
+        Compartments::new(vec![
+            Compartment::new("nuclear", nuc, vec![false], vec![Source::Default]),
+            Compartment::new("mito", mt, vec![true], vec![Source::Header]),
+            Compartment::new("plastid", pt, vec![true], vec![Source::Header]),
+        ])
+        .unwrap()
+    }
+
+    /// Organelle stretch `a` of `ac` on nuclear stretch `b`, at `identity` percent.
+    fn m(ac: usize, a: (u64, u64), b: (u64, u64), identity: u64) -> Match {
+        let columns = b.1 - b.0;
+        Match {
+            a: Side { comp: ac, seq: 0, start: a.0, end: a.1 },
+            b: Side { comp: NUC, seq: 0, start: b.0, end: b.1 },
+            reverse: false,
+            matches: columns * identity / 100,
+            mismatches: 0,
+            gap_opens: 0,
+            columns,
+            bits: columns as f64,
+            evalue: 1e-50,
+        }
+    }
+
+    /// A call on `comp` from the set of `set`.
+    fn g(comp: usize, place: (u64, u64), set: usize, family: &str) -> Gene {
+        Gene {
+            place: Side { comp, seq: 0, start: place.0, end: place.1 },
+            reverse: false,
+            family: family.into(),
+            set,
+            model_len: (place.1 - place.0) as usize,
+            hmm_from: 1,
+            hmm_to: (place.1 - place.0) as usize,
+            bits: 100.0,
+            evalue: 1e-20,
+        }
+    }
+
+    #[test]
+    fn the_nucleus_is_scanned_only_with_models_that_match_the_genes_carried() {
+        let c = comps();
+        let ms = [
+            // rrn18 at 75%, atpB at 74%, psbA at 80%, and rrn18 again at 95% (no homology to ask about)
+            m(MT, (1000, 2000), (5000, 6000), 75),
+            m(PT, (3000, 4000), (20_000, 21_000), 74),
+            m(PT, (6000, 7000), (40_000, 41_000), 80),
+            m(MT, (1000, 2000), (60_000, 61_000), 95),
+            // a nuclear rDNA unit in the mitochondrion, beside its nad5, on three units of a nuclear
+            // array: scanned only where the first, which covers most of both genes, lies
+            m(MT, (7000, 9500), (80_000, 82_500), 80),
+            m(MT, (7200, 9000), (83_000, 84_800), 80),
+            m(MT, (7000, 8000), (85_500, 86_500), 80),
+        ];
+        let genes = [
+            g(MT, (1000, 2000), MT, "rrn18"),
+            g(MT, (7000, 8800), NUC, "18S_rRNA"),
+            g(MT, (9000, 9800), MT, "nad5"),
+            g(PT, (3000, 4000), PT, "atpB"),
+            g(PT, (6000, 7000), PT, "psbA"),
+        ];
+        // the nuclear set's calls over those genes: 18S on rrn18 and the beta subunit on atpB
+        let echoes = [g(MT, (1100, 1900), NUC, "18S_rRNA"), g(PT, (3050, 3900), NUC, "ATP5F1B"), g(PT, (5000, 5900), NUC, "ATP5F1B")];
+        let ev = events(&c, &Folds::none(&c), &ms, 2000);
+        let p = plan(&c, &ev, &ms, &genes, &echoes, NUC, &Options::default());
+        let got: Vec<_> = p.into_iter().map(|((f, n), r)| (f, n, r)).collect();
+        let fam = |c: usize, f: &str| vec![(c, f.to_string())];
+        assert_eq!(
+            got,
+            vec![
+                (vec![(NUC, "18S_rRNA".to_string()), (MT, "nad5".to_string())], vec!["18S_rRNA".to_string()], vec![(0, 80_000, 82_500)]),
+                (fam(MT, "rrn18"), vec!["18S_rRNA".to_string()], vec![(0, 5000, 6000)]),
+                // psbA has no nuclear homologue: its own models only (the 5,000..5,900 echo is beside it)
+                (fam(PT, "atpB"), vec!["ATP5F1B".to_string()], vec![(0, 20_000, 21_000)]),
+                (fam(PT, "psbA"), vec![], vec![(0, 40_000, 41_000)]),
+            ]
+        );
+    }
 
     #[test]
     fn db_sets_by_compartment() {

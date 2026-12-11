@@ -47,7 +47,11 @@ organelles' atp1, atpA and atpB (built from Ensembl's orthologues: vertebrate or
 for plants the beta alone, their alpha being the mitochondrion's atp1). The sets compete: each
 organelle is scanned with every set (the nuclear one too, so a nuclear rRNA gene in a plant
 mitochondrion is called nuclear), and the nuclear side of an event below 90% identity
-(`--homology-identity`) with the nuclear set and the organelle families it carries. Where calls
+(`--homology-identity`) with the organelle families it carries and the nuclear models that match
+those genes in their organelle (18S on `rrn18`, the beta subunit on `atpB`). Where the organelle
+side carries a gene of the nucleus's set (a nuclear rDNA unit in a mitochondrion, which matches
+every unit of every rDNA array), that gene's model is added and only the nuclear stretch of the
+piece covering most of each carried gene is scanned: one unit says what all of them would. Where calls
 overlap, the best-scoring one is kept with the set it came from, so a plastid gene in the
 mitochondrion is marked as the plastid's.
 
