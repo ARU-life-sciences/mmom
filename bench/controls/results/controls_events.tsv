@@ -1,0 +1,7 @@
+run	event	host_seq	host_start	host_end	span	host_bp	n_pieces	other_comps	identity	class	grade	other_genes	in_own_event
+ath_sqmito	E27	OW119597.1	1967744	1969089	1345	1345	1	mito	66.81	NUMT	weak	mito:COX1	E77 NUMT+MTPT 98.96%
+ath_sqmito	E35	OW119597.1	2232683	2234028	1345	1345	1	mito	66.81	NUMT	weak	mito:COX1	E77 NUMT+MTPT 98.96%
+sq_athorg	E1	LR738614.1	106358054	106358762	708	708	1	mito	68.47	NUMT	weak	mito:cox1	E26 NUMT 97.81%
+sq_athorg	E2	LR738614.1	163661897	163662501	604	604	1	plastid	65.51	NUPT	weak	plastid:atpB	-
+sq_athorg	E3	LR738615.1	119213646	119216597	2951	433	3	plastid	75.81	NUPT	weak	plastid:atpB	-
+sq_athorg	E4	LR738624.1	70948024	70948259	235	235	2	mito,plastid	71.49	NUMT	weak	mito:atp1,plastid:atpA	-

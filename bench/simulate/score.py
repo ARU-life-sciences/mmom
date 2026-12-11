@@ -72,10 +72,11 @@ def bin_of(x, bins):
 
 
 def label(bins, i, unit):
+    """The last bin is open (">=a"); the others are "a-b"."""
     a, b = bins[i]
-    if b >= 10**12 or b > 100:
+    if i == len(bins) - 1:
         return f">={a}{unit}"
-    return f"{a}-{b if b <= 100 else 100}{unit}"
+    return f"{a}-{b}{unit}"
 
 
 def main():
@@ -126,11 +127,13 @@ def main():
         groups[("identity", label(IDENTITY_BINS, bin_of(float(r["identity"]), IDENTITY_BINS), "%"))].append(r)
         groups[("all", "all")].append(r)
     order = {"all": 0, "kind": 1, "length": 2, "identity": 3}
+    rank = {label(LENGTH_BINS, i, " bp"): i for i in range(len(LENGTH_BINS))}
+    rank.update({label(IDENTITY_BINS, i, "%"): i for i in range(len(IDENTITY_BINS))})
     with open(f"{out}/summary.tsv", "w") as w:
         head = ["by", "group", "planted", "found"] + outcomes + ["right_of_found"]
         w.write("\t".join(head) + "\n")
         print("\t".join(head))
-        for (by, g), rs in sorted(groups.items(), key=lambda x: (order[x[0][0]], x[0][1])):
+        for (by, g), rs in sorted(groups.items(), key=lambda x: (order[x[0][0]], rank.get(x[0][1], 0), x[0][1])):
             n = len(rs)
             found = sum(r["outcome"] != "missed" for r in rs)
             counts = [sum(r["outcome"] == o for r in rs) for o in outcomes]

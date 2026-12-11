@@ -201,6 +201,18 @@ and the rest after it, in `genome.fa` only. The relative loses a share of the ea
 transfer `when` (before or after) and what the relative has at its site (`filled`, `empty`, or
 `lost`).
 
+## How well it works
+
+Three checks against truth (`bench/known`, `bench/controls`, `bench/simulate`). On human
+T2T-CHM13 (3.1 Gb) mmom took 97 s on one core (1.5 GB). It found every NUMT of 1 kb or more in a
+published catalogue (Tian et al. 2023; 149 of 149), 201 of the 236 of 300 to 1,000 bp and 90.6% of
+the catalogue's bases, with no event outside it, and its ends lie a median 1 base from the
+catalogue's. Shuffled organelles give nothing (six runs). Organelles from the other kingdom give
+deep homology of COX1 inside real NUMTs, and three false NUMTs from the nuclear ATP synthase genes.
+Planted transfers are found at 94 to 96% in two plants (Arabidopsis 380 of 404, carrot 387 of 403)
+and 89% in a mammal (322 of 360), and the gate (95% of planted copies of 300 bp or more at 85% or
+more found) passes in all three.
+
 ## Build
 
 ```

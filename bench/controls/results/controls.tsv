@@ -1,0 +1,9 @@
+run	genome	organelles	events	tested_events	classes	identity_min	identity_max
+ath_shuf1	Arabidopsis	mito and plastid shuffled (seed 1)	0	0	-	-	-
+ath_shuf2	Arabidopsis	mito and plastid shuffled (seed 2)	0	0	-	-	-
+ath_shuf3	Arabidopsis	mito and plastid shuffled (seed 3)	0	0	-	-	-
+ath_sqmito	Arabidopsis	red squirrel's mito (own plastid kept)	214	2	NUMT:2	66.81	66.81
+sq_shuf1	red squirrel	mito shuffled (seed 1)	0	0	-	-	-
+sq_shuf2	red squirrel	mito shuffled (seed 2)	0	0	-	-	-
+sq_shuf3	red squirrel	mito shuffled (seed 3)	0	0	-	-	-
+sq_athorg	red squirrel	Arabidopsis's mito and plastid	16	4	NUMT:2,NUPT:2	65.51	75.81

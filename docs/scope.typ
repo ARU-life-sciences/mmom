@@ -429,13 +429,17 @@ Agreement with another tool is not accuracy, so the gates are set on truth.
     plastome NC_022432.1, the mitogenome NC_022796.1 and the nuclear assembly GCA_027405835.1.
   - _Cucurbita pepo_: plastid DNA and nuclear-derived DNA in its 983 kb mitogenome (Alverson et al.
     2010), with NC_014050.1, NC_038229.1 and GCA_062110545.1.
-  - Human CHM13, against published NUMT catalogues, as an animal reference.
+  - Human CHM13, against a published NUMT catalogue (Tian et al. 2023), as an animal reference: done
+    (`bench/known`), every catalogue NUMT of 1 kb or more found and no event outside the catalogue.
 
   Foreign DNA from other species (Amborella's mitochondrial blocks, Lophophytum) is left out: one
   genome cannot show horizontal transfer.
   - The user's Rhinanthus and Euphrasia, where transfer from host plants is the question.
 - *Negative controls* that must give nothing: a shuffled organelle, and an organelle from another
   genus. Made-up junctions must come back "unsupported", as all 250 did in the pilot (@tab-negctl).
+  Done (`bench/controls`): shuffled organelles give nothing; organelles from the other kingdom give
+  deep COX1 homology and three false NUMTs from nuclear ATP synthase genes, which an rRNA-only
+  homology set cannot see.
 - *Byte-identical regression* once the outputs settle: a golden harness over the pilot genomes,
   and `cargo test` fixtures on a small genome with planted events, in CI with floors and ceilings.
 - *Benchmarks* per genome (CPU, wall, peak memory) on the pilot set, plus one of 4–5 Gb
