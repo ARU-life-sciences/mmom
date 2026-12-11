@@ -1,0 +1,7 @@
+genome	threads	wall_s	cpu_s	sys_s	peak_gb	fold_s	node
+Acer_pseudoplatanus	1	73.68	71.75	1.45	0.45	0.7	node-13-23
+Arabidopsis_thaliana	1	7.56	6.60	0.36	0.15	0.9	node-13-11
+Arabidopsis_thaliana	4	6.36	10.95	2.19	0.55	2.8	node-12-3-1
+Cygnus_olor	1	18.28	16.91	1.27	0.63	0.4	node-13-23
+Daucus_carota	1	20.79	19.73	0.67	0.22	1.0	node-13-24
+Rhinanthus_minor	1	47.45	44.30	2.04	0.71	0.9	node-14-08

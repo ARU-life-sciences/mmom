@@ -1,176 +1,211 @@
-# onsm
+# mmom
 
-The Organelle Nuclear Similarity Mapper.
+My minimal organelle mapper: DNA shared between the nuclear, mitochondrial and plastid genomes
+(or any other organelle) of one genome assembly. One Rust binary on the mm* crates: mmat
+searches, mmft reads the sequences, mm-io writes a provenance line into every table.
 
-The idea is to attempt to classify NUMTs vs NIMTs with some certainty. NUMTs are nuclear insertions of mitochondrial DNA, and NIMTs are the reverse, nuclear insertions into the mitochondrial genome.
+mmom replaces onsm 0.1, which called minimap2 and samtools. The plan, and the pilot it rests on,
+are in `docs/scope.pdf`. Stages 1 and 2 are here: compartments, organelle repeats, the search,
+events, genes and which way each event's DNA moved. Read evidence comes next.
 
-Some features so far:
+## Use
 
-- Detects candidate homologous loci between nuclear and mitochondrial assemblies.
-- Scores each locus for NUMT vs NIMT signal using long read support.
-- Reports classification (Likely_NUMT, Likely_NIMT, Ambiguous) with confidence scores.
-- Provides genome-level summary metrics (percent nuclear genome NUMT, percent mitochondrial genome NIMT, etc.).
-- Works with HiFi or ONT long reads (I've not tested with ONT).
-
-## Install
-
-Not on crates.io and no releases yet, so compile from this repo:
-
-```bash
-git clone https://github.com/ARU-life-sciences/onsm
-cd onsm
-cargo build --release
+```
+mmom scan GENOME.fa.gz -o OUT/ --db /software/team301/mmom-db/viridiplantae
 ```
 
-## Dependencies
+`--db DIR` names a gene-set directory (`mito.hmm`, `plastid.hmm`, `nuclear.hmm`; `db/README.md`
+says how they are built): Viridiplantae, or a metazoan phylum. `--genes NAME=FILE` gives or
+replaces one compartment's set. The gene sets are optional; without them only the extent, mosaic,
+copies and junction lines can give a direction, and ancient homology can't be told from transfer.
 
-Requires:
+A ToL or other INSDC release names its organelles in the headers (`organelle: mitochondrion`,
+`organelle: plastid:chloroplast`); `mmom check GENOME.fa.gz` shows what mmom finds. Otherwise give
+them: `--organelle mito=MT.fa` (repeatable), or `--assign mito=ctg12,ctg40` for assembly
+sequences. Organelle sequences are taken as circular unless listed with `--linear`.
 
-- minimap2 >2.24
-- samtools >1.16
+mmom searches the organelles against the nucleus, and each organelle against the others (the
+plastid against the mitochondrion), with mmat's dc-megablast (e-value 1e-10 or less, alignments of
+100 columns or more). Alignments whose host sides (the nucleus; of two organelles, the
+mitochondrion) are at most `--gap` (2,000) bases apart form one event, so a mosaic of several
+pieces is one event.
 
-These are super easy to install via:
-- https://github.com/lh3/minimap2
-- https://www.htslib.org/download/
+Each organelle is also aligned with itself, as FastGA aligns a genome with itself (mmat's
+`align`). Repeats of 99% identity or more (`--fold-identity`) and 100 columns or more, such as the
+plastid's inverted repeat or the mitochondrion's large repeats, fold their later copy onto the
+first. A nuclear copy of the IR then matches IRa and IRb, but it is one piece with an alternative
+place, not two pieces. Organelle bases are counted with each repeat once, and an event on the
+mitochondrion that lies in a second repeat copy is marked as a copy of the event at the first.
 
-## Usage
+## Genes and direction
 
-One shot classification:
+Gene sets are DNA profile HMMs in HMMER's format, one per family: OatkDB's mitochondrial and
+plastid sets, and for the nucleus eukaryotic rRNA models built from Rfam. The sets compete: each
+organelle is scanned with every set (the nuclear one too, so a nuclear rRNA gene in a plant
+mitochondrion is called nuclear), and the nuclear side of an event below 90% identity
+(`--homology-identity`) with the nuclear set and the organelle families it carries. Where calls
+overlap, the best-scoring one is kept with the set it came from, so a plastid gene in the
+mitochondrion is marked as the plastid's.
 
-```bash
-onsm classify \
-  --mito data/Arabidopsis_thaliana.fasta \
-  --nuclear data/GCA_933208065.1.fasta.gz \
-  --reads data/Arabidopsis_thaliana.ccs.fastq.gz \
-  --platform hifi \
-  --out results_dir
-  --keep-tmp
+Each event is then given a direction from five lines of evidence, six with a relative's genome
+(`src/direction.rs` has the details). **Genes**: genes of one side's set (tRNAs left out), scored by bits times the share
+carried, winning at twice the other's score; a gene of the other end's set within 100 bases of a
+piece counts too. **Extent**: the pieces cover at least 20% of a compartment (`--extent-min`).
+**Mosaic**: the host locus is built from separate places in one other compartment; only for
+compartments that keep their gene order, the plastid and an animal's mitochondrion (plant
+mitochondria rearrange; `--mosaic-in`). **Copies**: at
+least 10 nuclear events (`--copies-min`) share a gene-free stretch of the mitochondrion, so the
+nucleus gave it; by default only when the assembly has a plastid (plant mitochondria take up
+nuclear DNA; plastids almost never do, animal mitochondria don't; `--copies-in`). **Junction**: a nuclear copy spans the end of a plastid stretch in the mitochondrion, so its
+plastid DNA came through the mitochondrion. **Relative**: a relative's genome has the
+recipient's site empty and the donor's filled (next section). Lines that agree make the grade (one weak, two
+moderate, three strong); lines that disagree make it conflicting; none, unresolved. When each side
+carries only its own compartment's genes below 90% identity (nuclear 18S rRNA and organelle
+`rrn18`, or `atp1` and `atpA`), the event is `homology`: shared ancestry, not a transfer.
+
+One alignment can hold two transfers that meet. In milkweed (*Asclepias syriaca*) the plastid holds
+mitochondrial DNA with an `rpl2` fragment beside its own `rpoC2`, and the mitochondrion holds that
+`rpoC2` region as plastid DNA beside its own `rpl2`, so one 9.5 kb alignment runs over both. Where
+an event's genes of the host's set and of the other's lie apart along it, the event is cut where
+they meet (the alignments over that place cut in proportion), and each part gets its own direction.
+
+An unresolved event between two compartments, one of which seldom takes up DNA, gets a `probable`
+transfer: the plastid gave it (`probable NUPT` or `MTPT`), or in a genome without a plastid the
+mitochondrion gave it to the nucleus (`probable NUMT`). This is a prior, not evidence, so the class
+stays `unresolved`; `classes.tsv` counts them apart.
+
+## A relative's genome
+
+```
+mmom scan GENOME.fa.gz -o OUT/ --db DIR --relative RELATIVE.fa.gz[=MYA]
 ```
 
-If you kept temp files (as above) you can use `reuse` (mainly for dev):
+An insertion changes the recipient's site and leaves the donor's as it was, so a relative that
+split from this genome's lineage before the insertion has the recipient's site empty and the
+donor's stretch filled; one that split after has both filled. mmom aligns the relative to the
+genome as FastGA aligns genomes (mmat's `align`): the nucleus only in windows of 20 kb around the
+nuclear events, and each organelle against the relative's of the same name (from its headers).
+Each event's host site and other side (its largest piece; or the largest in an organelle whose site
+is filled, where its pieces lie in two) is then `filled`, `empty` (other DNA between the flanks, if
+any, under half the insert's length and sharing fewer than 10 16-mers with it), `diverged` (the
+flanks far apart), `unclear`, `one` (an anchor on one side only) or `none`, from the alignments of at least
+500 bases nearest the site on each side. Host empty and other filled: the host received the DNA
+after the split; host filled and other empty: the other side did; both filled: the transfer is
+older. The first two are the relative line's votes. It doesn't vote where 10 or more nuclear events
+share one stretch of the mitochondrion (the copies line's families), as each nuclear copy's site
+dates that copy, not the transfer.
 
-```bash
-onsm reuse \
-  --mito mito.fasta \
-  --nuclear nuclear.fasta.gz \
-  --platform hifi \
-  --paf-mito-to-nuc mito_to_nuc.paf \
-  --paf-nuc-to-mito nuc_to_mito.paf \
-  --bam-reads-to-nuc reads_to_nuc.bam \
-  --bam-reads-to-mito reads_to_mito.bam \
-  --out reuse_results
+The share of nuclear sites that are empty falls with the events' divergence, from near all for
+young events to near none for old ones. Where it is one half (`split_divergence`, a logistic fit
+on the log of the divergence over the events whose nucleus received the DNA, with a 95% bootstrap
+interval, `-` at an end that lies past the youngest or oldest event; at least 5 empty and 5 filled
+sites, and a split among the events' divergences) is the split on the events' clock, so each event's age can be given in splits. With the
+split's date (`=MYA`, millions of years) that is in years, and the split gives the rate
+(`implied_rate`) that dates every event when `--rate` isn't given. `--relative` repeats; each
+relative is a line of its own, but they vote as one.
+
+A relative can also be added to a finished run, without searching again:
+
+```
+mmom relative OUT/ RELATIVE.fa.gz[=MYA] [-o NEW/]
 ```
 
-You may also want to run `onsm syscheck` which will dump some info about your system and make sure you're ready to run. You'll either need `minimap2` and `samtools` in PATH, or specify them in the `onsm syscheck`. Otherwise you'll get an error.
+Every scan keeps what its slow steps found (the search's alignments and the gene calls, exactly)
+in `state.tsv`, with its arguments and a fingerprint of the assembly's sequences. `mmom relative`
+reads the assembly again (it must be unchanged, and where the scan found it), takes the rest from
+the state, and rewrites the run's tables (or writes them to `-o`) as `scan --relative` would have:
+byte for byte, apart from the provenance line. Relatives join those the run has; giving one again
+replaces it, to add its date.
+
+`relatives.tsv` also gives `flank_divergence`, the differences per aligned column of the anchors
+(FastGA's, gaps included), which says how far the relative is but is not on the events' clock.
+Sycamore (*Acer pseudoplatanus*, 1.26 Gb) against field maple (*Acer campestre*, 566 Mb) adds 70 s
+on 4 threads (157 Mb of windows) and settles 2206 of 5082 nuclear sites, with the split at a
+divergence of 0.043; carrot against parsnip, a deeper split, adds 83 s and settles 404 of 2822.
+In mammals, red against grey squirrel settles 92 of 102 NUMT sites (9 young) with the split at
+0.142, and two sister pipistrelles settle all 28 but find only 2 young NUMTs, too few to place it.
+In insects the relative step takes seconds: the green-veined white's NUMTs are mostly younger than
+its split from the small white (29 of 35 settled sites empty), a bumblebee's mostly older.
+Nematodes carry few NUMTs (none in 12 of 23 ToL assemblies), and ToL's *Caenorhabditis* are too far
+apart to anchor nuclear sites (4 of 174 in 52 pairs).
+`docs/relative.pdf` has the design and the results; `bench/relative/` the prototype and the checks.
+
+## How old
+
+Each event's `divergence` is the substitutions per site between its two copies (Jukes-Cantor, from
+the aligned bases; gaps left out). It counts the changes on both copies since the transfer, so with
+the rate of the two lineages together (`--rate`, substitutions per site per year) it gives `age` in
+years (or the rate a dated relative implies). In plants the nuclear copy changes far faster than the organelle one, and in animals the
+mitochondrial one does, so the rate is the fast copy's. `ages.tsv` bins events by divergence for
+each class: a pile of young events next to a long tail of old ones is the usual shape. With a
+relative, its split is a bin edge too, and each bin says whether its transfers came after the split
+or before it (`split`), with its bounds in units of the split (`splits_from`, `splits_to`). Copies made
+within the nucleus after a transfer have the divergence of the transfer plus their own, and
+divergence saturates past about 0.3, so the oldest bins are least sure.
+
+Each event gets a class in the usual terms:
+
+| Class | Path | What it is |
+|---|---|---|
+| `NUMT` | mito>nuclear | nuclear mitochondrial DNA |
+| `NUPT` | plastid>nuclear | nuclear plastid DNA |
+| `MTPT` | plastid>mito | mitochondrial plastid DNA |
+| `NUMT+MTPT` | mito>nuclear, plastid>mito>nuclear | a NUMT carrying an MTPT: plastid DNA that reached the nucleus through the mitochondrion (not a NUPT) |
+| `NUMT+NUPT` | mito>nuclear, plastid>nuclear | mitochondrial and plastid DNA in one nuclear locus, each from its own organelle |
+| `mito-in-plastid` | mito>plastid | mitochondrial DNA in the plastid (carrot's inverted repeat); no established name |
+| `nuclear-in-mito` | nuclear>mito | nuclear DNA in the mitochondrion (plant retroelement fragments); no established name |
+| `homology` | - | homologous genes of two compartments, not a transfer |
+| `unresolved`, `conflicting` | - | shared DNA whose direction one genome doesn't show (with a `probable` transfer where one side seldom takes up DNA), or whose lines disagree |
+
+An event is one locus, not necessarily one transfer: pieces within `--gap` bases are one event,
+and a NUMT copied within the nucleus after it arrived is several events. Transfer between species
+(horizontal transfer) can't be told from transfer within the cell using one genome.
 
 ## Outputs
 
-When you run onsm classify or onsm reuse, three main result files are created in the output directory:
+All coordinates are 0-based and half-open (as BED). Each table starts with a `#mm {...}`
+provenance line (leave it out with `--no-provenance`).
 
-### `classification.tsv`
+| File | One row per |
+|---|---|
+| `compartments.tsv` | sequence: compartment, length, circular, how it was assigned |
+| `repeats.tsv` | organelle repeat folded: the copy kept, the copy folded onto it, strand, identity |
+| `hits.tsv` | alignment (`H1`...): both sides, strand, identity, e-value, bits, its event, and the hit it repeats if it is an alternative place |
+| `genes.tsv` | gene call: place, strand, the set that explains it best, family, model stretch covered, bits, e-value |
+| `events.tsv` | event: host place, span, bases covered on each side, the largest share of one other compartment covered (`extent`, on the folded organelle), identity, divergence and age, its pieces, their alternative places, `copy_of`, the genes carried on each side, class, the probable transfer of an unresolved one, donor, recipient, path, grade and each line's vote |
+| `events.HOST.bed` | event on that host compartment, as BED6 (score = identity × 10) |
+| `summary.tsv` | host and other compartment: events, how many each way or without a direction, alignments (alternative places left out), bases, the other's folded length, host bases by identity |
+| `classes.tsv` | class (unresolved ones by their probable transfer): events, how many weak, moderate and strong, host bases, median identity and divergence |
+| `ages.tsv` | class and divergence bin: events and host bases, the bin in years with a rate, and with relatives in units of the split and on which side of each split it lies |
+| `relative.tsv` | event and relative (with `--relative`): the host site's state there, the other side tested and its state, the call (`DONOR>RECIPIENT` after the split, `older`, or `-`), divergence, age in splits, and in years when dated |
+| `state.tsv` | not a table: what `mmom relative` needs (the scan's arguments and directory, the compartments' fingerprints, the search's alignments and the gene calls) |
+| `relatives.tsv` | relative: its file and date, organelles compared, nuclear bases aligned, nuclear sites in each state, calls each way, the anchors' divergence, the split on the events' clock with its interval, the rate it implies |
 
-This is the main call table. Each row corresponds to one candidate locus (a mito↔nuclear alignment pair).
-Columns:
-
-- pair_id – unique identifier for the candidate locus.
-- call – classification of the locus:
-  - Likely_NUMT: locus looks like a mitochondrial sequence inserted into the nuclear genome.
-  - Likely_NIMT: locus looks like a nuclear sequence inserted into the mitochondrial genome.
-  - Ambiguous: insufficient evidence to decide.
-- confidence – a scaled score difference between the NUMT and NIMT models (higher = more confident).
-- reason_codes – why a call was made (e.g. score_difference, delta_below_threshold).
-
-### `pairs.tsv`
-
-Detailed per-locus statistics from alignments and read support.
-Columns:
-
-- pair_id – matches classification.tsv.
-- nuc_contig / nuc_start / nuc_end – coordinates of the nuclear locus.
-- mito_contig / mito_start / mito_end – coordinates of the mitochondrial locus.
-- aln_len / aln_ident – alignment length and identity (fraction).
-- rnuc / rmito – normalized read depths (coverage ratios).
-- s_nuc / s_mito – span fractions: proportion of reads spanning the locus in nuclear vs. mito references.
-- score_numt / score_nimt – composite scores used by the classifier for NUMT vs NIMT hypotheses.
+## Measuring it: planted transfers
 
 ```
-P000004   OZ173161.1  0 43942   u104  0 43942   43942   1.0000  0.768   0.703   0.001   0.001   0.4747   0.2947
+mmom simulate GENOME.fa.gz -o SIM/ [-n 20] [--length 100-20k] [--identity 75-100] [--seed 1]
 ```
 
-Here, the alignment covers ~44 kb with ~77% identity; nuclear and mito coverages are close, but the scoring leaned toward NUMT (score_numt > score_nimt).
+copies stretches of one compartment, mutates them (substitutions and indels of 1-3 bp) and
+inserts them into another, at known places: nuclear-in-mito, MTPT, mito-in-plastid, NUMT+MTPT (a
+mitochondrial stretch holding a planted MTPT), NUMT, NUPT and mosaic NUMT. It writes the edited
+assembly (`genome.fa`) and `truth.tsv`, one row per planted transfer with the class mmom should
+give it. `bench/simulate/` scans the result and scores recall and class by kind, length and
+identity (see its README).
 
-### `summary.tsv`
+`--split-identity 95` also makes a relative's genome (`relative.fa`): transfers at or below 95%
+identity are planted before the split (`--before`, the share of each kind, 0.5), so in both genomes,
+and the rest after it, in `genome.fa` only. The relative loses a share of the earlier copies
+(`--losses`, 0) and takes substitutions at `--relative-divergence` (0.03). `truth.tsv` says for each
+transfer `when` (before or after) and what the relative has at its site (`filled`, `empty`, or
+`lost`).
 
-A high-level overview across all pairs:
+## Build
 
-- n_pairs – number of candidate loci found.
-- n_numt / n_nimt – number of loci called as NUMT / NIMT.
-- nuclear_bp_total – size of the nuclear assembly.
-- nuclear_bp_numt – number of nuclear bases overlapping called NUMTs.
-- nuclear_pct_numt – % of nuclear genome spanned by NUMTs.
-- mito_bp_total – size of the mitochondrial assembly.
-- mito_bp_nimt – number of mitochondrial bases overlapping called NIMTs.
-- mito_pct_nimt – % of mitochondrial genome spanned by NIMTs.
+```
+cargo build --release
+```
 
-## How are calls made?
-
-The classifier compares evidence from both the **assembly alignments** (mito to nuclear) and the **read support** (long reads mapped to each assembly). For each candidate locus (row in `pairs.tsv`), the following features are considered:
-
-1. **Alignment features**  
-   - `aln_len` and `aln_ident` are combined into an **alignment score** (long, high-identity alignments are weighted higher).  
-   - Alignments are paired in both directions (mito→nuc and nuc→mito) to define a candidate locus.
-
-2. **Coverage ratios**  
-   - `rnuc` = coverage in nuclear locus ÷ median nuclear coverage.  
-   - `rmito` = coverage in mitochondrial locus ÷ median mitochondrial coverage.  
-   - Intuition:  
-     - If the nuclear copy has depth consistent with the nuclear genome (`rnuc ≈ 1`), and the mitochondrial locus is depleted (`rmito << 1`), this supports a **NUMT** (mito → nuc).  
-     - If the mitochondrial copy has depth consistent with mitochondria, and the nuclear copy is depleted, this supports a **NIMT** (nuc → mito).
-
-3. **Span fractions**  
-   - `s_nuc` and `s_mito` = fraction of reads spanning across the candidate locus in each reference.  
-   - Guards against partial alignments or collapsed repeats — true insertions are well-spanned in the “host” genome, but not in the “donor” genome.
-
-4. **Scoring model**  
-   Each locus is scored under two hypotheses:
-
-   - **NUMT score**  
-     ```
-     score_numt = w_a * aln_score
-                + w_l * length_score
-                + w_d * depth_term(rnuc, rmito)
-                + w_s * span_term(s_nuc, s_mito)
-     ```
-
-   - **NIMT score**  
-     ```
-     score_nimt = w_a * aln_score
-                + w_l * length_score
-                + w_d * depth_term(rmito, rnuc)
-                + w_s * span_term(s_mito, s_nuc)
-     ```
-
-   where  
-   - `w_a, w_l, w_d, w_s` are weights (default: 0.25, 0.15, 0.25, 0.25; configurable via CLI).  
-   - `depth_term` and `span_term` penalize deviations from expected coverage/span in the host genome and low values in the donor genome.
-
-5. **Decision rule**  
-   - Compute the difference:  
-     ```
-     Δ = score_numt – score_nimt
-     ```
-   - If `Δ >= call_threshold` → **Likely_NUMT**  
-   - If `Δ <= –call_threshold` → **Likely_NIMT**  
-   - Else → **Ambiguous**  
-   - Default `call_threshold = 0.15`.  
-   - A stricter cutoff (`highconf_threshold = 0.30`) highlights particularly confident calls.
-
-6. **Confidence value**  
-   - Reported in `classification.tsv` as  
-     ```
-     confidence = |Δ|
-     ```  
-   - The `reason_codes` column records *why* the call was made:  
-     - `score_difference`: one hypothesis clearly scored higher.  
-     - `delta_below_threshold`: both scores too close → ambiguous.
-
+Until mmat 0.2.1 and mmhm are on crates.io, they come from `../mmat` and `../mmhm` (path
+dependencies).

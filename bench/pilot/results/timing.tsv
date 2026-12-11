@@ -1,0 +1,6 @@
+genome	nuclear_gb	mito_kb	plastid_kb	search_cpu_s	search_peak_gb	align_cpu_s	align_peak_gb	kmer_wall_s	kmer_cpu_s
+Arabidopsis thaliana	0.14	369	154	7	0.13	9	0.26	19	9
+Daucus carota	0.47	320	156	19	0.22	32	0.35	30	11
+Rhinanthus minor	1.18	335	145	61	0.71	132	0.71	21	9
+Acer pseudoplatanus	1.26	733	156	66	0.38	94	0.62	39	13
+Cygnus olor	1.30	17	-	23	0.57	103	0.61	45	10

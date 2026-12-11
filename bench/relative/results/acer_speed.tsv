@@ -1,0 +1,6 @@
+method	aligned	wall_s	cpu_s	peak_gb	sites_settled	events
+placing flanks (megablast)	flanks and inserts, 10.8 Mb	35	112	1.4	436	4040
+placing empty and filled alleles (megablast)	alleles, 19.3 Mb	76	225	2.4	437	4040
+placing flanks (dc-megablast)	flanks and inserts, 10.8 Mb	189	717	2.4	-	4040
+whole genome (FastGA method)	1.26 Gb	495	856	1.5	2172	4041
+windows of 20 kb around events (FastGA method)	143 Mb	55-63	186-202	0.7	2181	4041

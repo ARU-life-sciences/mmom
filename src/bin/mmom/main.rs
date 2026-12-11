@@ -1,0 +1,623 @@
+//! The `mmom` command.
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::Instant;
+
+use clap::{ArgMatches, Args, CommandFactory, FromArgMatches, Parser, Subcommand};
+use mmom::compartment::name_value;
+use mmom::{Compartments, Folds, Inputs, Options, Run};
+
+#[derive(Parser)]
+#[command(
+    name = "mmom",
+    version,
+    about = "My minimal organelle mapper: DNA shared between the nucleus and the organelles of one genome assembly"
+)]
+struct Cli {
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Find the DNA shared between compartments: search, events, tables
+    Scan(ScanArgs),
+    /// Add relatives' genomes to a finished scan without searching again: its tables rewritten as
+    /// `scan --relative` would have written them (from the run's state.tsv)
+    Relative(RelativeArgs),
+    /// Show the compartments mmom finds in an assembly, without searching
+    Check(CheckArgs),
+    /// Plant transfers in an assembly at known places, for measuring mmom: writes the edited
+    /// assembly (genome.fa) and the truth (truth.tsv)
+    Simulate(SimulateArgs),
+}
+
+#[derive(Args)]
+struct InputArgs {
+    /// The assembly (FASTA, FASTQ or GenBank/EMBL; plain, gzip, BGZF or zstd). Organelles are found
+    /// by their headers ("organelle: mitochondrion", "organelle: plastid:chloroplast")
+    genome: PathBuf,
+    /// Organelle sequences from a file of their own, as NAME=FILE (mito=mt.fa); assembly sequences
+    /// whose headers name the same organelle are then left out. Repeatable
+    #[arg(long = "organelle", value_name = "NAME=FILE")]
+    organelles: Vec<String>,
+    /// Put assembly sequences in a compartment whatever their headers say, as NAME=SEQ[,SEQ...]
+    /// (mito=ctg12,ctg40; nuclear=ctg7). Repeatable
+    #[arg(long, value_name = "NAME=SEQ[,SEQ]")]
+    assign: Vec<String>,
+    /// Organelle sequences that are linear (the rest are taken as circular)
+    #[arg(long, value_name = "SEQ[,SEQ]", value_delimiter = ',')]
+    linear: Vec<String>,
+    /// Threads [default: $LSB_DJOB_NUMPROC, else all cores]
+    #[arg(short, long, default_value_t = 0, hide_default_value = true)]
+    threads: usize,
+    /// Leave the provenance line out of the outputs
+    #[arg(long)]
+    no_provenance: bool,
+}
+
+#[derive(Args)]
+struct GeneArgs {
+    /// Gene-family models for a compartment, as NAME=FILE (DNA profile HMMs in HMMER's format, as
+    /// OatkDB builds them: mito=viridiplantae_mito.fam). Each organelle is scanned with its own
+    /// set; a nuclear set (rRNA models, as db/nuclear_rrna.sh builds) only where events carry
+    /// organelle genes, to tell ancient homology from transfer. Sets for compartments the
+    /// assembly lacks are skipped. Repeatable
+    #[arg(long = "genes", value_name = "NAME=FILE")]
+    genes: Vec<String>,
+    /// A gene-set directory: one HMM file per compartment, named for it (mito.hmm, plastid.hmm,
+    /// nuclear.hmm), as mmom's db/ scripts build them. --genes replaces one compartment's set
+    #[arg(long, value_name = "DIR")]
+    db: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct ScanArgs {
+    #[command(flatten)]
+    input: InputArgs,
+    #[command(flatten)]
+    sets: GeneArgs,
+    /// Output directory
+    #[arg(short, long, value_name = "DIR")]
+    out: PathBuf,
+    /// Keep alignments with e-values up to this
+    #[arg(short, long, default_value = "1e-10")]
+    evalue: f64,
+    /// Keep alignments of at least this many columns
+    #[arg(long, default_value_t = 100)]
+    min_len: u64,
+    /// Join alignments into one event when their host sides are at most this many bases apart
+    #[arg(long, default_value_t = 2000)]
+    gap: u64,
+    /// Bases of each circular organelle sequence appended for the search, so alignments over the
+    /// origin come back whole
+    #[arg(long, default_value_t = 20000)]
+    wrap: u64,
+    /// Fold organelle repeats (the plastid's inverted repeat, the mitochondrion's repeats) of at
+    /// least this percent identity onto one copy
+    #[arg(long, default_value_t = 99.0)]
+    fold_identity: f64,
+    /// Keep gene calls with e-values up to this
+    #[arg(long, default_value = "1e-5")]
+    gene_evalue: f64,
+    /// Direction: an event covering at least this share of a compartment says it is the donor
+    #[arg(long, default_value_t = 0.2)]
+    extent_min: f64,
+    /// Direction: an organelle stretch shared by at least this many nuclear events (and carrying
+    /// none of the organelle's genes) says the nucleus is the donor
+    #[arg(long, default_value_t = 10)]
+    copies_min: usize,
+    /// Direction: the organelles the copies line may find nuclear DNA in, comma-separated, or
+    /// `none`; `auto` is the mitochondrion when the assembly has a plastid (plants), else none
+    #[arg(long, default_value = "auto")]
+    copies_in: String,
+    /// Direction: the compartments the mosaic line may read as donors, comma-separated, or `none`;
+    /// `auto` is every organelle but the mitochondrion of an assembly with a plastid (plant
+    /// mitochondria rearrange)
+    #[arg(long, default_value = "auto")]
+    mosaic_in: String,
+    /// Substitutions per site per year separating the two copies of a transfer, to give ages in
+    /// years (events.tsv `age`, ages.tsv); without it, a dated relative's implied rate is used
+    #[arg(long)]
+    rate: Option<f64>,
+    /// A relative's genome to compare each event with, as PATH or PATH=MYA (when the two lineages
+    /// split, in millions of years); repeatable. Its organelles are found by their headers
+    /// (organelle: mitochondrion ...). Gives the relative direction line, relative.tsv and
+    /// relatives.tsv
+    #[arg(long = "relative", value_name = "PATH[=MYA]")]
+    relatives: Vec<String>,
+    /// Direction: below this percent identity, a stretch that is a gene in both compartments is
+    /// ancient homology, not a transfer
+    #[arg(long, default_value_t = 90.0)]
+    homology_identity: f64,
+}
+
+#[derive(Args)]
+struct RelativeArgs {
+    /// A scan's output directory (with its state.tsv). The assembly and organelle files the scan
+    /// read must still be where they were
+    run: PathBuf,
+    /// Relatives' genomes, as PATH or PATH=MYA (when the two lineages split, in millions of years).
+    /// They join those the run already has; one already there is replaced, so a date can be added
+    #[arg(required = true, value_name = "PATH[=MYA]")]
+    relatives: Vec<String>,
+    /// Write the tables here [default: over the run's own]
+    #[arg(short, long, value_name = "DIR")]
+    out: Option<PathBuf>,
+    /// Threads [default: $LSB_DJOB_NUMPROC, else all cores]
+    #[arg(short, long, default_value_t = 0, hide_default_value = true)]
+    threads: usize,
+    /// Leave the provenance line out of the outputs
+    #[arg(long)]
+    no_provenance: bool,
+}
+
+#[derive(Args)]
+struct CheckArgs {
+    #[command(flatten)]
+    input: InputArgs,
+}
+
+#[derive(Args)]
+struct SimulateArgs {
+    #[command(flatten)]
+    input: InputArgs,
+    /// Output directory
+    #[arg(short, long, value_name = "DIR")]
+    out: PathBuf,
+    /// Kinds to plant, comma-separated: nuclear-in-mito, mtpt, mito-in-plastid, numt+mtpt (a
+    /// mitochondrial stretch holding a planted MTPT), numt, nupt, mosaic-numt (two separate
+    /// mitochondrial stretches joined); kinds needing a compartment the assembly lacks are skipped
+    #[arg(long, value_delimiter = ',', default_value = "nuclear-in-mito,mtpt,mito-in-plastid,numt+mtpt,numt,nupt,mosaic-numt")]
+    kinds: Vec<String>,
+    /// Transfers of each kind
+    #[arg(short = 'n', long, default_value_t = 20)]
+    number: usize,
+    /// Copy lengths, MIN-MAX, drawn evenly on a log scale (k for thousands)
+    #[arg(long, default_value = "100-20k")]
+    length: String,
+    /// Percent identity of copy to source, MIN-MAX, drawn evenly
+    #[arg(long, default_value = "75-100")]
+    identity: String,
+    /// The share of differences that are indels (1-3 bases); the rest are substitutions
+    #[arg(long, default_value_t = 0.1)]
+    indels: f64,
+    /// No insertion within this many bases of a planted stretch
+    #[arg(long, default_value_t = 3000)]
+    spacing: u64,
+    /// Random seed
+    #[arg(long, default_value_t = 1)]
+    seed: u64,
+    /// Also make a relative's genome (relative.fa): transfers at or below this percent identity are
+    /// planted before the split (in both genomes), those above after it (in genome.fa only)
+    #[arg(long, value_name = "PERCENT")]
+    split_identity: Option<f64>,
+    /// With --split-identity: the share of each kind planted before the split
+    #[arg(long, default_value_t = 0.5)]
+    before: f64,
+    /// With --split-identity: the share of transfers before the split that the relative loses
+    #[arg(long, default_value_t = 0.0)]
+    losses: f64,
+    /// With --split-identity: substitutions per site made in the relative
+    #[arg(long, default_value_t = 0.03)]
+    relative_divergence: f64,
+}
+
+fn inputs(a: &InputArgs) -> mmom::Result<Inputs> {
+    let mut i = Inputs::new(&a.genome);
+    for s in &a.organelles {
+        let (n, f) = name_value(s)?;
+        i.organelles.push((n, f.into()));
+    }
+    for s in &a.assign {
+        let (n, seqs) = name_value(s)?;
+        i.assign.push((n, seqs.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()));
+    }
+    i.linear = a.linear.clone();
+    Ok(i)
+}
+
+fn add_sets(i: &mut Inputs, a: &GeneArgs) -> mmom::Result<()> {
+    for s in &a.genes {
+        let (n, f) = name_value(s)?;
+        i.genes.push((n, f.into()));
+    }
+    if let Some(dir) = &a.db {
+        for (n, f) in mmom::genes::db_sets(dir)? {
+            if !i.genes.iter().any(|(m, _)| mmom::compartment::canonical(m) == n) {
+                i.genes.push((n, f));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn provenance(a: &InputArgs, i: &Inputs) -> mmio::Provenance {
+    mmio::provenance!()
+        .args(std::env::args_os().skip(1))
+        .off(a.no_provenance)
+        .input(&i.genome)
+        .inputs(i.organelles.iter().map(|(_, f)| f))
+        .inputs(i.genes.iter().map(|(_, f)| f))
+        .inputs(i.relatives.iter().map(|r| &r.path))
+}
+
+fn describe(c: &Compartments) -> String {
+    c.list
+        .iter()
+        .map(|comp| {
+            let n = comp.genome.len();
+            format!("{} {} seq{}, {} bp", comp.name, n, if n == 1 { "" } else { "s" }, comp.genome.total_len())
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+fn describe_folds(c: &Compartments, f: &Folds) -> String {
+    let parts: Vec<String> = c
+        .list
+        .iter()
+        .enumerate()
+        .filter(|(_, comp)| !comp.is_nuclear())
+        .map(|(i, comp)| {
+            let n = f.of(i).count();
+            format!("{} {} repeat{}, {} bp folded", comp.name, n, if n == 1 { "" } else { "s" }, comp.genome.total_len() - f.folded_len(i))
+        })
+        .collect();
+    if parts.is_empty() { "no organelles to fold".into() } else { format!("organelle repeats: {}", parts.join("; ")) }
+}
+
+/// A scan. With `saved` (`mmom relative`) the alignments and gene calls are the state's, not
+/// searched for. `m` holds its arguments, which go into the state.
+fn scan(a: &ScanArgs, m: &ArgMatches, saved: Option<&mmom::state::Saved>) -> mmom::Result<()> {
+    let mut i = inputs(&a.input)?;
+    if saved.is_none() {
+        add_sets(&mut i, &a.sets)?;
+    }
+    for r in &a.relatives {
+        i.relatives.push(mmom::relative::Relative::parse(r)?);
+    }
+    let prov = provenance(&a.input, &i).inputs(saved.map(|s| &s.path));
+    let mut opts = Options::default();
+    opts.evalue = a.evalue;
+    opts.min_len = a.min_len;
+    opts.gap = a.gap;
+    opts.wrap = a.wrap;
+    opts.fold_identity = a.fold_identity;
+    opts.gene_evalue = a.gene_evalue;
+    opts.extent_min = a.extent_min;
+    opts.copies_min = a.copies_min;
+    let scope = |s: &str| match s {
+        "auto" => None,
+        "none" => Some(Vec::new()),
+        list => Some(list.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()),
+    };
+    opts.copies_in = scope(&a.copies_in);
+    opts.mosaic_in = scope(&a.mosaic_in);
+    opts.rate = a.rate;
+    opts.homology_identity = a.homology_identity;
+    opts.threads = a.input.threads;
+
+    let t = Instant::now();
+    let comps = Compartments::read(&i, opts.threads)?;
+    eprintln!("mmom: {} ({:.1} s)", describe(&comps), t.elapsed().as_secs_f64());
+    if !comps.dropped.is_empty() {
+        eprintln!("mmom: left out {} assembly sequence(s) replaced by --organelle files", comps.dropped.len());
+    }
+    let t = Instant::now();
+    let folds = mmom::fold::find(&comps, &opts)?;
+    eprintln!("mmom: {} ({:.1} s)", describe_folds(&comps, &folds), t.elapsed().as_secs_f64());
+    let (mut matches, genes, mut events) = match saved {
+        Some(s) => {
+            let (matches, genes) = s.load(&comps)?;
+            let events = mmom::event::events(&comps, &folds, &matches, opts.gap);
+            eprintln!(
+                "mmom: {} alignments and {} gene calls from {}, as the scan found them; {} events",
+                matches.len(),
+                genes.len(),
+                s.path.display(),
+                events.len()
+            );
+            (matches, genes, events)
+        }
+        None => search(&comps, &folds, &i, &opts)?,
+    };
+    // the state keeps the alignments as the search found them
+    let searched = matches.clone();
+    let split = mmom::direction::split_two_way(&comps, &folds, &mut matches, &genes, &mut events, &opts);
+    if split > 0 {
+        eprintln!("mmom: {split} event(s) hold transfers both ways, split where they meet; {} events", events.len());
+    }
+    let mut relatives = Vec::new();
+    for r in &i.relatives {
+        relatives.push(mmom::relative::compare(&comps, &matches, &events, r, &opts)?);
+    }
+    let votes = mmom::relative::votes(&comps, &events, &relatives);
+    mmom::direction::assign_with(&comps, &folds, &matches, &genes, &mut events, &votes, &opts);
+    for c in &mut relatives {
+        c.fit(&comps, &events);
+        let n = (0..events.len()).filter(|&k| comps.list[events[k].host].is_nuclear()).count();
+        let settled = (0..events.len())
+            .filter(|&k| comps.list[events[k].host].is_nuclear() && matches!(c.sites[k].host, mmom::relative::State::Empty | mmom::relative::State::Filled))
+            .count();
+        let calls = c.sites.iter().filter(|s| matches!(s.call, mmom::relative::Call::ToHost | mmom::relative::Call::ToOther)).count();
+        let step = c.step.map_or("no split found".to_string(), |s| {
+            let range = match (s.low, s.high) {
+                (Some(l), Some(h)) => format!("{l:.4}-{h:.4}"),
+                (Some(l), None) => format!("{l:.4} or more"),
+                (None, Some(h)) => format!("{h:.4} or less"),
+                (None, None) => "open".to_string(),
+            };
+            format!("split at divergence {:.4} (95%: {range})", s.at)
+        });
+        eprintln!(
+            "mmom: relative {}: {settled} of {n} nuclear sites empty or filled, {calls} events called either way; {step} ({:.1} s)",
+            c.relative.name, c.seconds
+        );
+    }
+    let mut grades = std::collections::BTreeMap::new();
+    for e in &events {
+        *grades.entry(e.direction.grade).or_insert(0usize) += 1;
+    }
+    let grades: Vec<String> = grades.iter().map(|(g, n)| format!("{n} {}", g.name())).collect();
+    eprintln!("mmom: directions: {}", grades.join(", "));
+    let mut classes: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    for e in &events {
+        *classes.entry(e.direction.class(&comps)).or_insert(0) += 1;
+    }
+    let mut classes: Vec<(String, usize)> = classes.into_iter().collect();
+    classes.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    let classes: Vec<String> = classes.iter().map(|(k, n)| format!("{n} {k}")).collect();
+    eprintln!("mmom: classes: {}", classes.join(", "));
+    let state = {
+        let mut w = Vec::new();
+        let cwd = std::env::current_dir().map_err(|e| mmom::Error::Invalid(format!("the current directory: {e}")))?;
+        mmom::state::write(&mut w, &comps, &state_args(m), &cwd, &searched, &genes).expect("writing to memory");
+        w
+    };
+    let mut run = Run::new(comps, folds, matches, genes, events);
+    run.rate = opts.rate.or_else(|| relatives.iter().find_map(|c| c.implied_rate()));
+    run.relatives = relatives;
+    let written = mmom::output::write_all(&run, &a.out, &prov)?;
+    let path = a.out.join(mmom::state::FILE);
+    std::fs::write(&path, state).map_err(|e| mmom::Error::Output { path, source: e })?;
+    eprintln!("mmom: wrote {} files to {}", written.len() + 1, a.out.display());
+    Ok(())
+}
+
+/// A scan's slow steps: the gene calls on the organelles, the search, and the gene calls on the
+/// nuclear sides of events. Returns the alignments (as found), the gene calls and the events.
+fn search(comps: &Compartments, folds: &Folds, i: &Inputs, opts: &Options) -> mmom::Result<(Vec<mmom::Match>, Vec<mmom::Gene>, Vec<mmom::Event>)> {
+    let t = Instant::now();
+    let (genes, used) = mmom::genes::call(comps, &i.genes, opts)?;
+    if !i.genes.is_empty() {
+        let mut parts: Vec<String> = used
+            .iter()
+            .map(|u| {
+                let here: Vec<&mmom::Gene> = genes.iter().filter(|g| g.place.comp == u.comp).collect();
+                let copies = here.iter().filter(|g| g.set != u.comp).count();
+                format!("{} {} genes ({} models; {} best fit by another set)", comps.list[u.comp].name, here.len(), u.models, copies)
+            })
+            .collect();
+        if parts.is_empty() {
+            parts.push("no gene set names an organelle of this assembly".into());
+        }
+        eprintln!("mmom: {} ({:.1} s)", parts.join("; "), t.elapsed().as_secs_f64());
+    }
+    let t = Instant::now();
+    let matches = mmom::search::find(comps, opts)?;
+    eprintln!("mmom: {} alignments kept ({:.1} s)", matches.len(), t.elapsed().as_secs_f64());
+    let events = mmom::event::events(comps, folds, &matches, opts.gap);
+    let alts: usize = events.iter().map(|e| e.alts.len()).sum();
+    eprintln!("mmom: {} events; {} alignments are other repeat copies of a piece", events.len(), alts);
+    let t = Instant::now();
+    let (nuclear, used) = mmom::genes::call_nuclear(comps, &i.genes, &events, &matches, &genes, opts)?;
+    if used.is_some() {
+        let own = nuclear.iter().filter(|g| comps.list[g.set].is_nuclear()).count();
+        eprintln!(
+            "mmom: nuclear {} genes where events carry organelle genes, {} of them nuclear ({:.1} s)",
+            nuclear.len(),
+            own,
+            t.elapsed().as_secs_f64()
+        );
+    }
+    let mut genes = genes;
+    genes.splice(0..0, nuclear);
+    Ok((matches, genes, events))
+}
+
+/// The scan's arguments as its state keeps them: every option with its value, defaults too (so a
+/// later mmom with other defaults rebuilds the same run), then `--` and the assembly; the output
+/// directory, threads and the provenance switch left out.
+fn state_args(m: &ArgMatches) -> Vec<String> {
+    let cmd = Cli::command();
+    let scan = cmd.find_subcommand("scan").expect("a scan command");
+    let (mut opts, mut positional) = (Vec::new(), Vec::new());
+    for arg in scan.get_arguments() {
+        let id = arg.get_id().as_str();
+        if matches!(id, "out" | "threads" | "no_provenance" | "help" | "version") {
+            continue;
+        }
+        if !arg.get_action().takes_values() {
+            if m.get_flag(id) {
+                opts.push(format!("--{}", arg.get_long().expect("options have long names")));
+            }
+            continue;
+        }
+        let Some(values) = m.get_raw(id) else { continue };
+        let values = values.map(|v| v.to_string_lossy().into_owned());
+        if arg.is_positional() {
+            positional.extend(values);
+        } else {
+            let long = arg.get_long().expect("options have long names");
+            opts.extend(values.map(|v| format!("--{long}={v}")));
+        }
+    }
+    opts.push("--".into());
+    opts.extend(positional);
+    opts
+}
+
+/// `mmom relative`: the scan its state records, with these relatives too, from the state's
+/// alignments and gene calls.
+fn relative(a: &RelativeArgs) -> mmom::Result<()> {
+    let abs = |p: &std::path::Path| std::path::absolute(p).map_err(|e| mmom::Error::Invalid(format!("{}: {e}", p.display())));
+    let state = abs(&a.run.join(mmom::state::FILE))?;
+    if !state.exists() {
+        return Err(mmom::Error::Invalid(format!(
+            "{}: no {}: not an mmom run, or one made before mmom kept its state; scan again with --relative",
+            a.run.display(),
+            mmom::state::FILE
+        )));
+    }
+    let saved = mmom::state::Saved::read(&state)?;
+    let out = abs(a.out.as_ref().unwrap_or(&a.run))?;
+    // the new relatives, by absolute path (the state's paths are from the scan's directory)
+    let mut new: Vec<mmom::relative::Relative> = Vec::new();
+    for r in &a.relatives {
+        let mut r = mmom::relative::Relative::parse(r)?;
+        r.path = abs(&r.path)?;
+        new.retain(|x| x.path != r.path);
+        new.push(r);
+    }
+    let split = saved.args.iter().position(|x| x == "--").ok_or_else(|| mmom::Error::Invalid(format!("{}: no assembly in its arguments", state.display())))?;
+    let (opts, positional) = (&saved.args[..split], &saved.args[split + 1..]);
+    let mut argv: Vec<String> = vec!["mmom".into(), "scan".into()];
+    for o in opts {
+        if let Some(r) = o.strip_prefix("--relative=") {
+            let path = saved.cwd.join(mmom::relative::Relative::parse(r)?.path);
+            if new.iter().any(|n| n.path == path) {
+                continue;
+            }
+        }
+        argv.push(o.clone());
+    }
+    for r in &new {
+        argv.push(match r.split_mya {
+            Some(t) => format!("--relative={}={t}", r.path.display()),
+            None => format!("--relative={}", r.path.display()),
+        });
+    }
+    argv.push(format!("--out={}", out.display()));
+    argv.push(format!("--threads={}", a.threads));
+    if a.no_provenance {
+        argv.push("--no-provenance".into());
+    }
+    argv.push("--".into());
+    argv.extend(positional.iter().cloned());
+    std::env::set_current_dir(&saved.cwd)
+        .map_err(|e| mmom::Error::Invalid(format!("{}: the scan ran in {}, and its inputs are named from there: {e}", state.display(), saved.cwd.display())))?;
+    let m = Cli::command().try_get_matches_from(&argv).map_err(|e| mmom::Error::Invalid(format!("{}: its arguments: {e}", state.display())))?;
+    let Cmd::Scan(sa) = Cli::from_arg_matches(&m).map_err(|e| mmom::Error::Invalid(e.to_string()))?.cmd else { unreachable!("a scan") };
+    scan(&sa, m.subcommand_matches("scan").expect("a scan"), Some(&saved))
+}
+
+fn check(a: &CheckArgs) -> mmom::Result<()> {
+    let i = inputs(&a.input)?;
+    let prov = provenance(&a.input, &i);
+    let comps = Compartments::read(&i, a.input.threads)?;
+    let mut out = std::io::stdout().lock();
+    let err = |e| mmom::Error::Output { path: "<stdout>".into(), source: e };
+    if prov.wanted(None) {
+        prov.write_table(&mut out).map_err(err)?;
+    }
+    mmom::output::compartments(&mut out, &comps).map_err(err)?;
+    Ok(())
+}
+
+/// `MIN-MAX`, each a number with an optional k (thousands).
+fn range(s: &str, what: &str) -> mmom::Result<(f64, f64)> {
+    let num = |x: &str| -> Option<f64> {
+        let x = x.trim();
+        match x.strip_suffix(['k', 'K']) {
+            Some(n) => n.parse::<f64>().ok().map(|n| n * 1000.0),
+            None => x.parse().ok(),
+        }
+    };
+    let bad = || mmom::Error::Invalid(format!("{what} {s:?}: give MIN-MAX, such as 100-20k"));
+    let (a, b) = s.split_once('-').ok_or_else(bad)?;
+    Ok((num(a).ok_or_else(bad)?, num(b).ok_or_else(bad)?))
+}
+
+fn simulate(a: &SimulateArgs) -> mmom::Result<()> {
+    use mmom::simulate::{Kind, Plan};
+    let i = inputs(&a.input)?;
+    let prov = provenance(&a.input, &i);
+    let mut plan = Plan::default();
+    plan.kinds = a
+        .kinds
+        .iter()
+        .map(|k| Kind::parse(k).ok_or_else(|| mmom::Error::Invalid(format!("no kind of transfer {k:?}"))))
+        .collect::<mmom::Result<_>>()?;
+    plan.per_kind = a.number;
+    let (lo, hi) = range(&a.length, "--length")?;
+    plan.length = (lo.round() as u64, hi.round() as u64);
+    plan.identity = range(&a.identity, "--identity")?;
+    plan.indels = a.indels;
+    plan.spacing = a.spacing;
+    plan.seed = a.seed;
+    if let Some(identity) = a.split_identity {
+        let mut sp = mmom::simulate::Split::default();
+        sp.identity = identity;
+        sp.before = a.before;
+        sp.losses = a.losses;
+        sp.divergence = a.relative_divergence;
+        plan.split = Some(sp);
+    }
+    let t = Instant::now();
+    let comps = Compartments::read(&i, a.input.threads)?;
+    eprintln!("mmom: {} ({:.1} s)", describe(&comps), t.elapsed().as_secs_f64());
+    let sim = mmom::simulate::simulate(&comps, &plan)?;
+    for k in &sim.missing {
+        let lacks: Vec<&str> = k.needs().into_iter().filter(|c| comps.find(c).is_none()).collect();
+        eprintln!("mmom: no {} planted: the assembly has no {}", k.name(), lacks.join(" or "));
+    }
+    for (k, n) in &sim.short {
+        eprintln!("mmom: {} {} planted of {} asked for (no room left, or too few MTPTs to hold)", n, k.name(), plan.per_kind);
+    }
+    std::fs::create_dir_all(&a.out).map_err(|e| mmom::Error::Output { path: a.out.clone(), source: e })?;
+    let write = |name: &str, f: &dyn Fn(&mut std::io::BufWriter<std::fs::File>) -> std::io::Result<()>| {
+        let path = a.out.join(name);
+        let err = |e| mmom::Error::Output { path: path.clone(), source: e };
+        let mut w = std::io::BufWriter::new(std::fs::File::create(&path).map_err(err)?);
+        f(&mut w).and_then(|_| std::io::Write::flush(&mut w)).map_err(err)
+    };
+    write("genome.fa", &|w| mmom::simulate::write_fasta(w, &comps, &sim))?;
+    if sim.relative.is_some() {
+        write("relative.fa", &|w| mmom::simulate::write_relative(w, &comps, &sim))?;
+    }
+    write("truth.tsv", &|w| {
+        if prov.wanted(None) {
+            prov.write_table(w)?;
+        }
+        mmom::simulate::write_truth(w, &comps, &sim)
+    })?;
+    let mut counts = std::collections::BTreeMap::new();
+    for p in &sim.planted {
+        *counts.entry(p.kind).or_insert(0usize) += 1;
+    }
+    let counts: Vec<String> = counts.iter().map(|(k, n)| format!("{n} {}", k.name())).collect();
+    let files = if sim.relative.is_some() { "genome.fa, relative.fa" } else { "genome.fa" };
+    eprintln!("mmom: planted {}; wrote {files} and truth.tsv to {}", counts.join(", "), a.out.display());
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    let m = Cli::command().get_matches();
+    let cli = Cli::from_arg_matches(&m).unwrap_or_else(|e| e.exit());
+    let r = match &cli.cmd {
+        Cmd::Scan(a) => scan(a, m.subcommand_matches("scan").expect("a scan"), None),
+        Cmd::Relative(a) => relative(a),
+        Cmd::Check(a) => check(a),
+        Cmd::Simulate(a) => simulate(a),
+    };
+    match r {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(mmom::Error::Output { source, .. }) if source.kind() == std::io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("mmom: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}

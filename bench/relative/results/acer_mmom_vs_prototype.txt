@@ -1,0 +1,12 @@
+events: 5095 now, 5095 in the run without a relative, 5095 identical in place and pieces
+host_state: 3723 of 4051 the same as the prototype
+   prototype -> mmom: diverged->one 256, empty->one 32, filled->one 18, diverged->filled 6, empty->diverged 6, unclear->one 3, empty->filled 2, one->unclear 1
+other_state: 3771 of 4051 the same as the prototype
+   prototype -> mmom: one->diverged 120, one->filled 75, empty->filled 42, diverged->filled 40, unclear->filled 2, filled->diverged 1
+call: 3924 of 5095 the same as the prototype
+   prototype -> mmom: -->older 46, -->plastid>nuclear 29, plastid>nuclear->- 22, older->- 14, nuclear>mito->older 11, mito>nuclear->- 3, plastid>nuclear->older 2
+class changes with the relative line (old -> new):
+   unresolved -> NUPT: 78
+   unresolved -> NUMT: 51
+   unresolved -> nuclear-in-mito: 15
+   unresolved -> NUMT+NUPT: 5
