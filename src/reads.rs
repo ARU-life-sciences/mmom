@@ -687,7 +687,7 @@ fn sites(comps: &Compartments, matches: &[Match], events: &[Event], k: usize) ->
                     let hi = p + (MARGIN + SIDE + k - 1) as i64;
                     let bases = fetch(comps, s.comp, s.seq, lo, hi);
                     let b = (p - lo) as usize;
-                    let left = b - MARGIN - k - SIDE + 1..b - MARGIN - k + 1;
+                    let left = b + 1 - (MARGIN + k + SIDE)..b + 1 - (MARGIN + k);
                     let right = b + MARGIN..b + MARGIN + SIDE;
                     // the insert's k-mers lie wholly within the stretch
                     let (flank, insert) = match end {
