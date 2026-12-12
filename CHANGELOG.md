@@ -1,9 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (Brizochloa)
 
 Polyploid genomes. The read evidence counted two haplotypes; it now counts as many as the genome
-has, measured from the reads, and output names change with it (so 0.2.0).
+has, measured from the reads, and output names change with it.
 
 - The genome's copies of each place (its ploidy, or two for an allopolyploid assembled by
   subgenome) are measured from the read counts of k-mers single-copy in the nuclear assembly:
