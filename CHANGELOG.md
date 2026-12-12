@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0 (Trapella)
 
 The first release: DNA shared between the nucleus, the mitochondrion and the plastid of one
 genome assembly, in one Rust binary on mmat, mmhm, mmkt, gfatk and mmft. It replaces onsm 0.1,
