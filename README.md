@@ -181,8 +181,9 @@ mmom reads OUT/ --kmers TABLE.ktab [-o NEW/]                   (added to a finis
 ```
 
 Where an inserted stretch meets its flank, the k-mers that cross the join occur only in reads from
-that place. Their count is the nuclear depth for an insert on both haplotypes, half of it for one
-on one haplotype, and nothing for a join the assembly made that no molecule has (a misassembly, or
+that place. Their count is the nuclear depth for an insert on every haplotype, that share of it
+for one on some (half for one on one of a diploid's two), and nothing for a join the assembly made
+that no molecule has (a misassembly, or
 an organelle read taken into a nuclear scaffold). mmom tests each event where its DNA went in: the
 event's two ends on the host sequence when the host received it, each piece's two ends in the other
 compartment when that did, and both sides when the direction is unknown. At each end it places the
@@ -193,33 +194,48 @@ k-mers' copies in the assembly, by compartment (mmkt's `Counter::count_set_seqs`
 mapped.
 
 `--kmers` takes a FastK or mmkt table (`NAME.ktab`, its `NAME.hist` beside it); ToL keeps a HiFi
-k31 table for every species (`tol -k ID`). The nuclear depth over all the genome's copies (both
-haplotypes in a diploid) comes from the histogram's peaks, through mmkt's `Histogram::copy_depth`:
-the depth of one copy, the peak that puts the others on its whole multiples whatever the ploidy,
-times the highest multiple with a peak at least a quarter as high as the highest (in a heterozygous
-genome, twice the heterozygous peak). The histogram must hold at least half its k-mers above its error valley,
-and in a scan the peak must lie within twice the k-mers per assembled base; otherwise the scan takes
-the depth from sampled k-mers as below (`reads.tsv` says why) and `mmom graph` asks for `--depth`.
-`--reads` takes FASTA, FASTQ, SAM, BAM or CRAM, and counts only the k-mers
-needed (mmkt's `Counter::count_set`), k 31 unless `--reads-k`; with no histogram the depth comes
-from the counts of 200,000 single-copy nuclear k-mers, which peak in the same places. `--depth`
-gives it. An organelle's depth is the median count of its k-mers.
+k31 table for every species (`tol -k ID`). The depth of one copy of the nucleus comes from the
+histogram's peaks, through mmkt's `Histogram::copy_depth`: the peak that puts the others on its
+whole multiples. The histogram must hold at least half its k-mers above its error valley, and in a
+scan a peak must lie within twice the k-mers per assembled base, or a whole multiple of one copy's
+depth within a quarter of it (a polyploid's, whose higher copies' peaks may be too low to see);
+otherwise the scan takes the depth from sampled k-mers as below (`reads.tsv` says why) and `mmom
+graph` asks for `--depth`.
+`--reads` takes FASTA, FASTQ, SAM, BAM or CRAM, and counts only the k-mers needed (mmkt's
+`Counter::count_set`), k 31 unless `--reads-k`; with no histogram the depth of one copy comes from
+the counts of 200,000 k-mers sampled along the nuclear assembly and of the variants of one in fifty
+of them (the k-mers one substitution away that the assembly lacks: the other haplotypes' alleles),
+which peak where a histogram's would. An organelle's depth is the median count of its k-mers.
 
-Each end gets a call (`junctions.tsv`): `both` (the crossing k-mers as deep as the flank),
-`one_insert` (half as deep: the insert on one haplotype), `one_region` (flank and crossing k-mers
-alike at half: the whole region on one haplotype), `repeated` (the crossing k-mers N times in the
+The genome's copies of each place (`ploidy` in `reads.tsv`) come from the same sampled k-mers,
+those single-copy in the assembly. A k-mer of the assembled haplotype is read once from each copy
+of its place that holds it, from one (a variant of that haplotype alone) to all of them, so their
+counts lie in bumps at one to all of the copies times one copy's depth. mmom fits them as such
+(normal bumps on the multiples and a flat background, by expectation-maximisation) and takes the
+most copies with at least a quarter of the largest bump's weight (`copies` in `reads.tsv` has the
+weights). The reads' histogram alone can't tell this: a diploid's collapsed duplications and an
+autotetraploid's copies both peak at four times one copy's depth, and an allotetraploid's k-mers
+shared by its two subgenomes peak at twice the depth of either, though its assembly holds them
+twice. An allopolyploid assembled by subgenome has two copies of each place, as a diploid has. An
+inbred line's k-mers lie on one copy, and it is taken as diploid (`ploidy_from` says `assumed`).
+`--ploidy` gives the copies, and `--depth` the depth over all of them.
+
+Each end gets a call (`junctions.tsv`), with the haplotypes it is on (`haplotypes`, as `3/4`):
+`all_haplotypes` (the crossing k-mers as deep as the flank), `some_insert` (a share as deep: the
+insert on some of the haplotypes, one of a diploid's two), `some_region` (flank and crossing
+k-mers alike at a share: the whole region on some), `repeated` (the crossing k-mers N times in the
 nucleus and the reads as often, above 1.5 times the depth, or at a table's cap of 32,767),
 `excess_copies` (N times in the nucleus, fewer in the reads: a possible false duplication, as
 Merqury judges them, though a duplication on the assembled haplotype alone looks the same),
-`all_copies` or `some_copies` in an organelle, `unclear` (between one haplotype and both), `low`,
-`unsupported` (a quarter or more of the crossing k-mers absent from the reads; a real join misses
+`all_copies` or `some_copies` in an organelle, `unclear` (near halfway between two numbers of
+haplotypes), `low` (below half of one copy's depth), `unsupported` (a quarter or more of the crossing k-mers absent from the reads; a real join misses
 none) or `no_join` (a sequence end or a run of N). A copy of the crossing k-mers in another
 compartment adds that compartment's depth to what the reads should hold (`elsewhere`; a plastid's
 join inside a NUPT is in the nucleus's reads too), and the call is made on what is left. An
 organelle's copies in its own assembly are not taken as copies in each molecule (carrot's two
 mitochondrial circles share their DNA at one times the depth). An event's ends together give its `support`: `unsupported` if any end is,
-then `excess_copies`, `some_copies`, `low`; else `both_haplotypes`, `one_haplotype` or `repeated`
-when its nuclear ends agree, `all_copies` for organelle ends alone, and `mixed` otherwise. The
+then `excess_copies`, `some_copies`, `low`; else `all_haplotypes`, `some_haplotypes` or `repeated`
+when its nuclear ends agree (with the haplotypes in `reads.tsv`), `all_copies` for organelle ends alone, and `mixed` otherwise. The
 reads say whether a join is real and on how many haplotypes, not which way the DNA went, so the
 support is kept apart from the direction and its grade.
 
@@ -229,9 +245,19 @@ apart from the provenance line. Given again, the new reads replace the old.
 
 On planted transfers (`tests/reads.rs`: 20 into a random genome, reads at a depth of 60 over both
 haplotypes; 13 transfers on both, 2 on one haplotype, 5 in no read), every one gets the right
-support, from the reads and from a table made of them, which count every junction alike. On the
+support, from the reads and from a table made of them, which count every junction alike. In a
+planted tetraploid (16 transfers, reads at a depth of 80 over four haplotypes 0.2% apart; 7
+transfers on one, 4 on two, 1 on three, 2 on all four and 2 in no read), mmom measures four copies
+with nothing given, from the table and from the reads alone, and 15 of the 16 transfers get the
+right haplotypes; the other, on all four, has one end counted at 55 against a flank of 80, so 3/4.
+The haplotypes counted are those that hold a join's exact sequence: a variant within about 15
+bases of the join on another haplotype takes that haplotype's crossing k-mers away, which in a
+very heterozygous polyploid will happen often. On 20 ToL genomes, 15 of them polyploid by GoaT
+(`bench/reads/`, `results/ploidy.tsv`), downy birch, nettle and St John's wort come out at four
+copies, eight (heterozygous diploids, and polyploids assembled by subgenome) at two, eight inbred
+or selfing at one (taken as two), and cuckooflower, a polyploid complex, at three. On the
 five pilot genomes with their ToL tables (`bench/reads/`), the ends of the largest nuclear events
-get calls very close to the pilot's: in Rhinanthus 66 both, 5 one-insert, 1 one-region, 3 unclear
+get calls very close to the pilot's: in Rhinanthus 66 all-haplotypes, 5 some-insert, 1 some-region, 3 unclear
 and 3 repeated of 80, against the pilot's 68, 5, 1, 3 and 3; in sycamore 34, 21, 10, 2 and 8
 against 36, 20, 9, 2 and 10. Arabidopsis, an inbred line, has no event on one haplotype. As a
 negative control, 10 transfers of each kind were planted into each assembly and scanned with its
@@ -312,12 +338,12 @@ provenance line (leave it out with `--no-provenance`).
 | `classes.tsv` | class (unresolved ones by their probable transfer): events, how many weak, moderate and strong, host bases, median identity and divergence |
 | `ages.tsv` | class and divergence bin: events and host bases, the bin in years with a rate, and with relatives in units of the split and on which side of each split it lies |
 | `relative.tsv` | event and relative (with `--relative`): the host site's state there, the other side tested and its state, the call (`DONOR>RECIPIENT` after the split, `older`, or `-`), divergence, age in splits, and in years when dated |
-| `junctions.tsv` | junction tested (with `--kmers` or `--reads`): event, side (`host`, `other`), compartment, sequence, end, breakpoint and how far it moved past the alignment, crossing k-mers counted and missing, the crossing, flank and insert k-mers' median counts, the crossing k-mers' copies in this compartment and the count copies elsewhere should give, the depth, crossing over depth, where the counts step, the call, and the event's support |
+| `junctions.tsv` | junction tested (with `--kmers` or `--reads`): event, side (`host`, `other`), compartment, sequence, end, breakpoint and how far it moved past the alignment, crossing k-mers counted and missing, the crossing, flank and insert k-mers' median counts, the crossing k-mers' copies in this compartment and the count copies elsewhere should give, the depth, crossing over depth, where the counts step, the call, the haplotypes it is on, and the event's support |
 | `chains.tsv` | join inside a nuclear event of mitochondrial and plastid DNA (with `--graph` or `--chains`): event, class, grade, the join on the host, the plastid's side, what the mitochondrion holds of it, the isoform's link, the would-be mitochondrial join (`seq:pos:strand` out and in), then with reads the crossing k-mers on the nucleus (counted, missing, median count, copies in the nucleus and the mitochondrion), the same across the mitochondrion's would-be join, the depth and the call |
 | `graph.tsv` | segment of each graph (with `--graph`): length, depth from its tags and over the graph's, low, its piece, where it lies on the assembled sequence |
 | `links.tsv` | link of each graph: overlap, `assembled`, `isoform`, `open` or `unplaced`, whether the assembled sequence holds the overlap twice, and an isoform's out and in places |
 | `sidepaths.tsv` | low piece of each graph: segments, bases, depth and ratio, embedded (a side path), bases on the assembled sequence, links to the rest; with reads its own k-mers, their median count, the organelle's and nucleus's depths, the shares in the nuclear assembly and the plastid, joins tested and unsupported, the verdict |
-| `reads.tsv` | the reads: table or files, k, where the depth came from and the histogram's peaks, the depth over both haplotypes and on one, each organelle's depth, events and junctions tested, junctions by call and events by support |
+| `reads.tsv` | the reads: table or files, k, where the depth came from and the histogram's peaks, the depth over all the copies and of one, the copies and where they came from with the fit's weights, each organelle's depth, events and junctions tested, junctions by call, events by support and by haplotypes |
 | `state.tsv` | not a table: what `mmom relative` and `mmom reads` need (the scan's arguments and directory, the compartments' fingerprints, the search's alignments and the gene calls) |
 | `relatives.tsv` | relative: its file and date, organelles compared, nuclear bases aligned, nuclear sites in each state, calls each way, the anchors' divergence, the split on the events' clock with its interval, the rate it implies |
 
@@ -332,10 +358,12 @@ inserts them into another, at known places: nuclear-in-mito, MTPT, mito-in-plast
 mitochondrial stretch holding a planted MTPT), NUMT, NUPT and mosaic NUMT. It writes the edited
 assembly (`genome.fa`) and `truth.tsv`, one row per planted transfer with the class mmom should
 give it. `--reads 30` also writes HiFi-like reads (`reads.fa`, 10-20 kb, 0.1% substitutions) at a
-depth of 30 over the nucleus's two haplotypes, which differ by 0.2% (`--het`), and at 10 times
-that for the organelles (`--organelle-depth`). A quarter of the transfers into the nucleus are on
-one haplotype only (`--one-haplotype`), and a tenth of all are in no read (`--unread`), as a
-misassembly would be; `truth.tsv`'s `reads` column says which (`both`, `one`, `none`). The reads
+depth of 30 over the nucleus's two haplotypes (`--ploidy`, up to 8), each 0.2% from the first,
+the assembly's (`--het`), and at 10 times that for the organelles (`--organelle-depth`). A quarter
+of the transfers into the nucleus are on some of the haplotypes only (`--some-haplotypes`: the
+first and, in a polyploid, up to all but one of the others), and a tenth of all are in no read
+(`--unread`), as a misassembly would be; `truth.tsv`'s `reads` column says which (`1/2`, `2/2`,
+`all` in an organelle, `none`). The reads
 come from a random stream of their own, so the assembly and its truth are the same with them or
 without. `bench/simulate/` scans the result and scores recall and class by kind, length and
 identity (see its README).

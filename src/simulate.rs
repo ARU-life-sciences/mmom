@@ -47,13 +47,15 @@
 //! ## Reads
 //!
 //! With a [`ReadPlan`], [`haplotypes`] and [`write_reads`] make HiFi-like reads
-//! of the edited assembly, for testing the joins ([`crate::reads`]). Each
-//! planted transfer is in the reads on both of the nucleus's haplotypes, on
-//! one only (a share of those into the nucleus), or in none (a share of
-//! all: the assembly has the copy but no molecule does, as with a
-//! misassembly); `truth.tsv` says which in its `reads` column. The second
-//! haplotype also differs from the first by substitutions. The organelles are
-//! read at a multiple of the nuclear depth. The draws come from a random
+//! of the edited assembly, for testing the joins ([`crate::reads`]). The
+//! nucleus has [`ReadPlan::ploidy`] haplotypes (two by default), the first
+//! the assembly's. Each planted transfer is in the reads on all of them, on
+//! some (a share of those into the nucleus: the first and, drawn evenly, as
+//! many more as leave at least one without it), or in none (a share of all:
+//! the assembly has the copy but no molecule does, as with a misassembly);
+//! `truth.tsv` says which in its `reads` column. Each further haplotype also
+//! differs from the first by substitutions. The organelles are read at a
+//! multiple of the nuclear depth. The draws come from a random
 //! stream of their own, so the assembly and its truth are the same with reads
 //! or without.
 
@@ -391,18 +393,20 @@ fn substitute_one(rng: &mut Rng, s: &mut [u8], rate: f64) {
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
 pub struct ReadPlan {
-    /// The nuclear depth over both haplotypes; each haplotype is read at half.
+    /// The nuclear depth over all the haplotypes; each is read at its share.
     pub depth: f64,
+    /// The nucleus's haplotypes (its copies of each chromosome).
+    pub ploidy: u32,
     /// An organelle's depth, in nuclear depths.
     pub organelle: f64,
     /// Read lengths, drawn evenly.
     pub length: (u64, u64),
     /// Substitutions per base made in the reads.
     pub errors: f64,
-    /// Substitutions per base between the nucleus's two haplotypes.
+    /// Substitutions per base between the nucleus's first haplotype and each other.
     pub het: f64,
-    /// The share of transfers into the nucleus on one haplotype only.
-    pub one: f64,
+    /// The share of transfers into the nucleus on some haplotypes only.
+    pub some: f64,
     /// The share of transfers in no read.
     pub unread: f64,
     /// Each isoform's depth (of a [`Kind::NumtMtptIsoform`]), as a share of
@@ -411,33 +415,34 @@ pub struct ReadPlan {
 }
 
 impl Default for ReadPlan {
-    /// A depth of 30, organelles at 10 times it, reads of 10-20 kb with
-    /// 0.1% substitutions, haplotypes 0.2% apart, a quarter of nuclear
+    /// A depth of 30 over two haplotypes 0.2% apart, organelles at 10 times
+    /// it, reads of 10-20 kb with 0.1% substitutions, a quarter of nuclear
     /// transfers on one haplotype and a tenth of all in no read; isoforms at
     /// a quarter of their organelle's depth.
     fn default() -> ReadPlan {
-        ReadPlan { depth: 30.0, organelle: 10.0, length: (10_000, 20_000), errors: 0.001, het: 0.002, one: 0.25, unread: 0.1, isoform: 0.25 }
+        ReadPlan { depth: 30.0, ploidy: 2, organelle: 10.0, length: (10_000, 20_000), errors: 0.001, het: 0.002, some: 0.25, unread: 0.1, isoform: 0.25 }
     }
 }
 
 /// What the reads hold of a planted transfer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Zygosity {
-    /// Both haplotypes (an organelle's one).
-    Both,
-    /// One haplotype of the nucleus.
-    One,
+    /// In the nucleus, on this many of its haplotypes.
+    Haplotypes(u32),
+    /// In an organelle: every copy.
+    All,
     /// No read: the assembly alone has it.
     None,
 }
 
 impl Zygosity {
-    /// The name in `truth.tsv`'s `reads` column.
-    pub fn name(self) -> &'static str {
+    /// The name in `truth.tsv`'s `reads` column: `M/P` on M of the nucleus's
+    /// P haplotypes, `all` in an organelle, `none`.
+    pub fn name(self, ploidy: u32) -> String {
         match self {
-            Zygosity::Both => "both",
-            Zygosity::One => "one",
-            Zygosity::None => "none",
+            Zygosity::Haplotypes(m) => format!("{m}/{ploidy}"),
+            Zygosity::All => "all".into(),
+            Zygosity::None => "none".into(),
         }
     }
 }
@@ -448,12 +453,14 @@ impl Zygosity {
 pub struct Haplotypes {
     /// Per planted transfer.
     pub zygosity: Vec<Zygosity>,
+    /// The nucleus's haplotypes.
+    pub ploidy: u32,
     /// Per compartment, per sequence: the edited assembly without the
     /// transfers in no read.
     first: Vec<Vec<Vec<u8>>>,
-    /// The nucleus's second haplotype: the first without the transfers on one
-    /// haplotype, with substitutions.
-    second: Vec<Vec<u8>>,
+    /// The nucleus's other haplotypes, each the edited nucleus without the
+    /// transfers it lacks, with substitutions.
+    others: Vec<Vec<Vec<u8>>>,
     /// Per isoform chain: the isoform's join, with its organelle's index.
     isoforms: Vec<(usize, Vec<u8>)>,
 }
@@ -469,8 +476,11 @@ fn read_seed(seed: u64) -> u64 {
 /// Draws each planted transfer's zygosity and makes the haplotypes to read.
 pub fn haplotypes(comps: &Compartments, sim: &Simulated, plan: &ReadPlan, seed: u64) -> Result<Haplotypes> {
     let share = |x: f64| (0.0..=1.0).contains(&x);
-    if !(share(plan.one) && share(plan.unread) && plan.one + plan.unread <= 1.0) {
-        return Err(Error::Invalid(format!("read shares {} on one haplotype and {} in none: need 0 to 1, together at most 1", plan.one, plan.unread)));
+    if !(share(plan.some) && share(plan.unread) && plan.some + plan.unread <= 1.0) {
+        return Err(Error::Invalid(format!("read shares {} on some haplotypes and {} in none: need 0 to 1, together at most 1", plan.some, plan.unread)));
+    }
+    if !(1..=MAX_PLOIDY).contains(&plan.ploidy) || (plan.ploidy == 1 && plan.some > 0.0) {
+        return Err(Error::Invalid(format!("ploidy {}: need 1 to {MAX_PLOIDY}, and with 1 no share on some haplotypes", plan.ploidy)));
     }
     if !(plan.depth > 0.0 && plan.organelle > 0.0) || !(0.0..0.5).contains(&plan.errors) || !(0.0..0.5).contains(&plan.het) {
         return Err(Error::Invalid("reads: need a depth above 0, errors and haplotype differences of 0 to 0.5 per base".into()));
@@ -480,23 +490,38 @@ pub fn haplotypes(comps: &Compartments, sim: &Simulated, plan: &ReadPlan, seed: 
     }
     let mut rng = Rng::new(read_seed(seed));
     let nuclear = comps.find(NUCLEAR).expect("a nucleus");
+    let p_all = plan.ploidy;
+    // per planted transfer, which of the other haplotypes (1..P) hold it
+    let mut held: Vec<Vec<bool>> = Vec::with_capacity(sim.planted.len());
     let zygosity: Vec<Zygosity> = sim
         .planted
         .iter()
         .map(|p| {
             let u = rng.unit();
-            if u < plan.unread {
+            let mut on = vec![false; p_all as usize];
+            let z = if u < plan.unread {
                 Zygosity::None
-            } else if p.at.comp == nuclear && u < plan.unread + plan.one {
-                Zygosity::One
+            } else if p.at.comp != nuclear {
+                Zygosity::All
+            } else if u < plan.unread + plan.some {
+                // the first haplotype (the assembly's) and m - 1 of the others
+                let m = if p_all <= 2 { 1 } else { 1 + rng.below(p_all as u64 - 1) as u32 };
+                let mut rest: Vec<usize> = (1..p_all as usize).collect();
+                for _ in 1..m {
+                    let i = rng.below(rest.len() as u64) as usize;
+                    on[rest.swap_remove(i)] = true;
+                }
+                Zygosity::Haplotypes(m)
             } else {
-                Zygosity::Both
-            }
+                on.iter_mut().for_each(|x| *x = true);
+                Zygosity::Haplotypes(p_all)
+            };
+            held.push(on);
+            z
         })
         .collect();
-    let cut = |seqs: &mut Vec<Vec<Vec<u8>>>, out: &dyn Fn(Zygosity) -> bool, only: Option<usize>| {
-        let mut gone: Vec<Stretch> =
-            sim.planted.iter().zip(&zygosity).filter(|(p, z)| out(**z) && only.is_none_or(|c| p.at.comp == c)).map(|(p, _)| p.at).collect();
+    let cut = |seqs: &mut Vec<Vec<Vec<u8>>>, out: &dyn Fn(usize) -> bool, only: Option<usize>| {
+        let mut gone: Vec<Stretch> = sim.planted.iter().enumerate().filter(|&(i, p)| out(i) && only.is_none_or(|c| p.at.comp == c)).map(|(_, p)| p.at).collect();
         // last first, so earlier places hold
         gone.sort_by_key(|s| std::cmp::Reverse((s.comp, s.seq, s.start)));
         for s in gone {
@@ -504,12 +529,18 @@ pub fn haplotypes(comps: &Compartments, sim: &Simulated, plan: &ReadPlan, seed: 
         }
     };
     let mut first = sim.seqs.clone();
-    cut(&mut first, &|z| z == Zygosity::None, None);
-    let mut nucleus: Vec<Vec<Vec<u8>>> = vec![Vec::new(); comps.list.len()];
-    nucleus[nuclear] = sim.seqs[nuclear].clone();
-    cut(&mut nucleus, &|z| z != Zygosity::Both, Some(nuclear));
-    let mut second = vec![std::mem::take(&mut nucleus[nuclear])];
-    substitute(&mut rng, &mut second, plan.het);
+    cut(&mut first, &|i| zygosity[i] == Zygosity::None, None);
+    // per other haplotype, which transfers it holds
+    let by_hap: Vec<Vec<bool>> = (1..p_all as usize).map(|h| held.iter().map(|on| on[h]).collect()).collect();
+    let mut others = Vec::new();
+    for on in &by_hap {
+        let mut nucleus: Vec<Vec<Vec<u8>>> = vec![Vec::new(); comps.list.len()];
+        nucleus[nuclear] = sim.seqs[nuclear].clone();
+        cut(&mut nucleus, &|i| !on[i], Some(nuclear));
+        let mut hap = vec![std::mem::take(&mut nucleus[nuclear])];
+        substitute(&mut rng, &mut hap, plan.het);
+        others.push(hap.pop().expect("one compartment"));
+    }
     // each isoform chain's isoform: the mitochondrion up to its MTPT's end, then on from the other stretch
     let isoforms = sim
         .planted
@@ -524,7 +555,7 @@ pub fn haplotypes(comps: &Compartments, sim: &Simulated, plan: &ReadPlan, seed: 
             (a.comp, m)
         })
         .collect();
-    Ok(Haplotypes { zygosity, first, second: second.pop().expect("one compartment"), isoforms })
+    Ok(Haplotypes { zygosity, ploidy: p_all, first, others, isoforms })
 }
 
 /// Writes HiFi-like reads of the haplotypes as FASTA (`>r1`, ...; one line
@@ -543,7 +574,8 @@ pub fn write_reads(w: &mut impl Write, comps: &Compartments, haps: &Haplotypes, 
     let mut buf: Vec<u8> = Vec::new();
     for (c, comp) in comps.list.iter().enumerate() {
         let sets: Vec<(&[Vec<u8>], f64)> = if comp.is_nuclear() {
-            vec![(&haps.first[c][..], plan.depth / 2.0), (&haps.second[..], plan.depth / 2.0)]
+            let share = plan.depth / haps.ploidy as f64;
+            std::iter::once(&haps.first[c][..]).chain(haps.others.iter().map(|h| &h[..])).map(|h| (h, share)).collect()
         } else {
             vec![(&haps.first[c][..], plan.depth * plan.organelle)]
         };
@@ -605,6 +637,9 @@ pub fn write_reads(w: &mut impl Write, comps: &Compartments, haps: &Haplotypes, 
     }
     Ok((n, total))
 }
+
+/// The most haplotypes reads are made from: an octoploid's.
+pub const MAX_PLOIDY: u32 = 8;
 
 /// Attempts at a donor stretch and a place for one transfer before giving up.
 const TRIES: usize = 500;
@@ -973,8 +1008,9 @@ pub fn write_truth(w: &mut impl Write, comps: &Compartments, sim: &Simulated) ->
 }
 
 /// [`write_truth`], with reads ([`haplotypes`]) a last column, `reads`: what
-/// they hold of each transfer (`both`, `one` or `none`).
-pub fn write_truth_reads(w: &mut impl Write, comps: &Compartments, sim: &Simulated, zygosity: Option<&[Zygosity]>) -> io::Result<()> {
+/// they hold of each transfer ([`Zygosity::name`]: `M/P`, `all` or `none`).
+pub fn write_truth_reads(w: &mut impl Write, comps: &Compartments, sim: &Simulated, haps: Option<&Haplotypes>) -> io::Result<()> {
+    let zygosity = haps.map(|h| (&h.zygosity[..], h.ploidy));
     writeln!(
         w,
         "id\tkind\tclass\tdonor\tfrom\trecipient\tseq\tstart\tend\tlength\tstrand\tidentity\tsubstitutions\tindels\tholds\twhen\trelative{}",
@@ -1012,7 +1048,7 @@ pub fn write_truth_reads(w: &mut impl Write, comps: &Compartments, sim: &Simulat
                 (When::Before, true) => "lost",
                 (When::After, _) => "empty",
             },
-            zygosity.map_or(String::new(), |z| format!("\t{}", z[i].name())),
+            zygosity.map_or(String::new(), |(z, p)| format!("\t{}", z[i].name(p))),
         )?;
     }
     Ok(())
@@ -1184,12 +1220,12 @@ mod tests {
     fn reads_hold_each_transfer_as_drawn() {
         let c = comps(true);
         let sim = simulate(&c, &Plan { identity: (100.0, 100.0), ..plan() }).unwrap();
-        let rp = ReadPlan { depth: 6.0, organelle: 2.0, length: (1000, 3000), het: 0.0, one: 0.3, unread: 0.2, ..ReadPlan::default() };
+        let rp = ReadPlan { depth: 6.0, organelle: 2.0, length: (1000, 3000), het: 0.0, some: 0.3, unread: 0.2, ..ReadPlan::default() };
         let haps = haplotypes(&c, &sim, &rp, 1).unwrap();
         let count = |z: Zygosity| haps.zygosity.iter().filter(|&&x| x == z).count();
-        assert!(count(Zygosity::None) > 0 && count(Zygosity::One) > 0 && count(Zygosity::Both) > 0, "{:?}", haps.zygosity);
-        // one haplotype only for transfers into the nucleus
-        assert!(sim.planted.iter().zip(&haps.zygosity).all(|(p, z)| *z != Zygosity::One || p.at.comp == 0));
+        assert!(count(Zygosity::None) > 0 && count(Zygosity::Haplotypes(1)) > 0 && count(Zygosity::Haplotypes(2)) > 0, "{:?}", haps.zygosity);
+        // haplotypes for transfers into the nucleus, every copy for those into an organelle
+        assert!(sim.planted.iter().zip(&haps.zygosity).all(|(p, z)| *z == Zygosity::None || matches!(z, Zygosity::Haplotypes(_)) == (p.at.comp == 0)));
         // the first haplotype lacks the copies in no read, the second those on one too
         let total = |v: &[Vec<u8>]| v.iter().map(|s| s.len()).sum::<usize>();
         let gone = |f: &dyn Fn(Zygosity) -> bool, comp: usize| -> usize {
@@ -1198,20 +1234,55 @@ mod tests {
         for comp in 0..3 {
             assert_eq!(total(&sim.seqs[comp]) - total(&haps.first[comp]), gone(&|z| z == Zygosity::None, comp));
         }
-        assert_eq!(total(&sim.seqs[0]) - total(&haps.second), gone(&|z| z != Zygosity::Both, 0));
+        assert_eq!(haps.others.len(), 1);
+        assert_eq!(total(&sim.seqs[0]) - total(&haps.others[0]), gone(&|z| z != Zygosity::Haplotypes(2), 0));
         // the reads cover each haplotype at the depth asked
         let mut out = Vec::new();
         let (n, bases) = write_reads(&mut out, &c, &haps, &rp, 1).unwrap();
         let organelles = (total(&haps.first[1]) + total(&haps.first[2])) as f64;
-        let want = rp.depth / 2.0 * (total(&haps.first[0]) + total(&haps.second)) as f64 + rp.depth * rp.organelle * organelles;
+        let want = rp.depth / 2.0 * (total(&haps.first[0]) + total(&haps.others[0])) as f64 + rp.depth * rp.organelle * organelles;
         assert!((bases as f64 / want - 1.0).abs() < 0.02, "{bases} bases, {want} wanted");
         assert_eq!(out.iter().filter(|&&b| b == b'>').count() as u64, n);
         // the same seed, the same reads
         let mut again = Vec::new();
         write_reads(&mut again, &c, &haplotypes(&c, &sim, &rp, 1).unwrap(), &rp, 1).unwrap();
         assert_eq!(out, again);
-        // shares that can't be are refused
-        assert!(haplotypes(&c, &sim, &ReadPlan { one: 0.7, unread: 0.5, ..rp }, 1).is_err());
+        // shares that can't be are refused, and so are ploidies
+        assert!(haplotypes(&c, &sim, &ReadPlan { some: 0.7, unread: 0.5, ..rp }, 1).is_err());
+        assert!(haplotypes(&c, &sim, &ReadPlan { ploidy: 0, ..rp }, 1).is_err());
+        assert!(haplotypes(&c, &sim, &ReadPlan { ploidy: 9, ..rp }, 1).is_err());
+        assert!(haplotypes(&c, &sim, &ReadPlan { ploidy: 1, ..rp }, 1).is_err());
+        assert!(haplotypes(&c, &sim, &ReadPlan { ploidy: 1, some: 0.0, ..rp }, 1).is_ok());
+    }
+
+    #[test]
+    fn a_polyploids_haplotypes_hold_each_transfer_as_drawn() {
+        let c = comps(true);
+        let sim = simulate(&c, &Plan { identity: (100.0, 100.0), ..plan() }).unwrap();
+        let rp = ReadPlan { depth: 8.0, ploidy: 4, organelle: 2.0, length: (1000, 3000), het: 0.0, some: 0.6, unread: 0.1, ..ReadPlan::default() };
+        let haps = haplotypes(&c, &sim, &rp, 3).unwrap();
+        assert_eq!(haps.others.len(), 3);
+        // on 1 to 3 of the 4 (each seen), or all 4
+        let count = |z: Zygosity| haps.zygosity.iter().filter(|&&x| x == z).count();
+        assert!((1..=4).all(|m| count(Zygosity::Haplotypes(m)) > 0), "{:?}", haps.zygosity);
+        // each haplotype lacks the copies it doesn't hold: the other haplotypes together lack
+        // 4 - m copies of a transfer on m (the first holds every one in the reads)
+        let total = |v: &[Vec<u8>]| v.iter().map(|s| s.len()).sum::<usize>();
+        let lacked: usize = haps.others.iter().map(|h| total(&sim.seqs[0]) - total(h)).sum();
+        let want: usize = sim
+            .planted
+            .iter()
+            .zip(&haps.zygosity)
+            .filter(|(p, _)| p.at.comp == 0)
+            .map(|(p, z)| p.at.len() as usize * match z { Zygosity::Haplotypes(m) => 4 - *m as usize, _ => 3 })
+            .sum();
+        assert_eq!(lacked, want);
+        let mut out = Vec::new();
+        let (_, bases) = write_reads(&mut out, &c, &haps, &rp, 3).unwrap();
+        let nuclear = total(&haps.first[0]) + haps.others.iter().map(|h| total(h)).sum::<usize>();
+        let want = rp.depth / 4.0 * nuclear as f64 + rp.depth * rp.organelle * (total(&haps.first[1]) + total(&haps.first[2])) as f64;
+        assert!((bases as f64 / want - 1.0).abs() < 0.02, "{bases} bases, {want} wanted");
+        assert_eq!(Zygosity::Haplotypes(3).name(4), "3/4");
     }
 
     #[test]

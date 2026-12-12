@@ -83,7 +83,8 @@ for name in names:
     sup = {x["event"]: x["support"] for x in j}
     G.append({
         "genome": name, "species": SPECIES.get(name, name), "events": len(ev), "events_tested": r["events_tested"],
-        "junctions": len(j), "depth_both": r["depth_both"], "depth_from": r["depth_from"], "peaks": r["peaks"],
+        "junctions": len(j), "depth_all": r["depth_all"], "depth_from": r["depth_from"], "peaks": r["peaks"],
+        "ploidy": r["ploidy"], "ploidy_from": r["ploidy_from"], "copies": r["copies"], "haplotypes": r["haplotypes"],
         "organelle_depth": r["organelle_depth"],
         "nuclear_calls": counts(collections.Counter(x["call"] for x in j if x["comp"] == "nuclear")),
         "organelle_calls": counts(collections.Counter(x["call"] for x in j if x["comp"] != "nuclear")),
@@ -95,13 +96,13 @@ for name in names:
     ids = {e["event"] for e in nuc}
     c = collections.Counter(x["call"] for x in j if x["event"] in ids and x["side"] == "host")
     p = pilot.get(SPECIES.get(name, name), {})
-    P.append({"genome": name, "source": "mmom", "ends": sum(c.values()), "both": c["both"], "one_insert": c["one_insert"],
-              "one_region": c["one_region"], "unclear": c["unclear"], "repeated": c["repeated"],
+    P.append({"genome": name, "source": "mmom", "ends": sum(c.values()), "all_haplotypes": c["all_haplotypes"], "some_insert": c["some_insert"],
+              "some_region": c["some_region"], "unclear": c["unclear"], "repeated": c["repeated"],
               "excess_copies": c["excess_copies"], "low": c["low"], "unsupported": c["unsupported"],
-              "other": sum(v for k, v in c.items() if k not in ("both", "one_insert", "one_region", "unclear", "repeated", "excess_copies", "low", "unsupported"))})
+              "other": sum(v for k, v in c.items() if k not in ("all_haplotypes", "some_insert", "some_region", "unclear", "repeated", "excess_copies", "low", "unsupported"))})
     if p:
-        P.append({"genome": name, "source": "pilot", "ends": p["windows"], "both": p["both_haplotypes"],
-                  "one_insert": p["insert_on_one_haplotype"], "one_region": p["region_on_one_haplotype"],
+        P.append({"genome": name, "source": "pilot", "ends": p["windows"], "all_haplotypes": p["both_haplotypes"],
+                  "some_insert": p["insert_on_one_haplotype"], "some_region": p["region_on_one_haplotype"],
                   "unclear": p["unclear"], "repeated": p["repeated"], "excess_copies": "-", "low": p["low"],
                   "unsupported": p["k-mers_missing"], "other": "-"})
     # the reads without a table
@@ -113,7 +114,7 @@ for name in names:
         ratio = [float(y["cross"]) / float(x["cross"]) for x, y in zip(j, b) if x["cross"] not in ("-", "0.0") and y["cross"] != "-"]
         q = statistics.quantiles(ratio, n=4)
         sb = {x["event"]: x["support"] for x in b}
-        T2.append({"genome": name, "reads": rb["path"], "depth_table": r["depth_both"], "depth_reads": rb["depth_both"],
+        T2.append({"genome": name, "reads": rb["path"], "depth_table": r["depth_all"], "depth_reads": rb["depth_all"],
                    "depth_reads_from": rb["depth_from"], "junctions": len(j), "same_call": sum(x["call"] == y["call"] for x, y in zip(j, b)),
                    "events": len(sup), "same_support": sum(sup[k] == sb.get(k) for k in sup),
                    "cross_ratio_q1": round(q[0], 3), "cross_ratio_median": round(q[1], 3), "cross_ratio_q3": round(q[2], 3),

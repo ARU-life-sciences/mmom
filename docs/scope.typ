@@ -295,8 +295,9 @@ and what has to be built.
         joins inside an event of mitochondrial and plastid DNA read against the reads; each
         low-depth side path given a verdict from its own k-mers and its joins.],
       [Read evidence],
-      [mmkt 0.2 `Table` (`count_many`), `Histogram`, `Counter::count_set` (reads from FASTA, FASTQ,
-        SAM, BAM or CRAM); mmat `place` for recruited reads],
+      [mmkt 0.3 `Table` (`count_many`), `Histogram` (`copy_depth`), `Counter::count_set_seqs` (the
+        assembly's copies) and `count_set` (reads from FASTA, FASTQ, SAM, BAM or CRAM); mmat `place`
+        for recruited reads],
       [Done in stage 3 (@reads): breakpoints placed where similarity ends; junction k-mers and
         zygosity from the table's peaks; each junction k-mer's copies in the assembly by
         compartment; with no table, only the k-mers mmom needs counted from the reads. Still to
@@ -380,7 +381,7 @@ any k-mer's count. Over a real junction between a nuclear flank and an inserted 
 that cross the junction occur only in reads from that locus. Their count is the nuclear depth, or half
 of it for an insert on one haplotype. Inside the insert, the count is organelle-level if the copy is
 identical to the organelle, and nuclear-level if it has diverged. At a false join the crossing
-k-mers are absent. The pilot (@junctions) showed this working at the ends of the 40 largest loci in
+k-mers are absent. In a polyploid, an insert on some of its copies gives that share of the depth. The pilot (@junctions) showed this working at the ends of the 40 largest loci in
 five genomes, and stage 3 builds it into mmom (`src/reads.rs`) as follows.
 
 Each event is tested where its DNA went in: on the host sequence when the host received it, at each
@@ -390,13 +391,20 @@ the bases past it still match (+1 a match, −2 otherwise, the best score, at mo
 end of the merged hits. At each breakpoint mmom counts in the reads the _k_ − 1 k-mers that cross
 it, 100 k-mers on each side beyond a 20-base margin (the flank's and the insert's medians), and
 where the counts step at least two-fold, as a check. It also counts the crossing and flank k-mers'
-copies in the assembly, by compartment. The depth over both haplotypes comes from the peaks of the
-table's own histogram: the highest, or the one at twice it when that is at least a quarter as high,
-as in a heterozygous genome. This reproduces the pilot's depth in all five genomes. An organelle's
-depth is the median count of its k-mers.
+copies in the assembly, by compartment. The depth of one copy of the nucleus comes from the peaks
+of the table's own histogram (mmkt's `copy_depth`). The genome's copies of each place come from
+200,000 k-mers sampled along the nuclear assembly, those single-copy in it: a k-mer of the
+assembled haplotype is read once from each copy holding it, so their counts lie in bumps at one to
+all of the copies times one copy's depth, fitted as such; the copies are the most with at least a
+quarter of the largest bump's weight. This tells an autotetraploid from a diploid with collapsed
+duplications, both with a peak at four times one copy's depth, and gives an allopolyploid
+assembled by subgenome two copies, as a diploid. An inbred line, with its k-mers on one copy, is
+taken as diploid. The depth over all copies reproduces the pilot's in all five diploid genomes.
+An organelle's depth is the median count of its k-mers.
 
-A junction is then called `both` (the crossing k-mers as deep as the flank), `one_insert` (half as
-deep), `one_region` (flank and crossing k-mers both at half the depth), `repeated` (the
+A junction is then called `all_haplotypes` (the crossing k-mers as deep as the flank), `some_insert`
+(a share as deep, half in a diploid), `some_region` (flank and crossing k-mers both at a share of
+the depth), each with the haplotypes it is on (`3/4`), `repeated` (the
 crossing k-mers _N_ times in the nucleus and the reads as often, or over 1.5 times the depth),
 `excess_copies` (_N_ times in the nucleus, fewer in the reads: a possible false duplication),
 `all_copies` or `some_copies` in an organelle, `unclear`, `low`, or `unsupported` (a quarter or more
@@ -406,14 +414,15 @@ should hold: a plastid's join inside a NUPT is in the nucleus's reads too, and i
 is left. An organelle's copies in its own assembly are not copies in each molecule: carrot's two
 mitochondrial circles share their DNA at one times the depth, so excess copies are called in the
 nucleus only. And a count at FastK's cap of 32,767 (satellites) is `repeated`, as it can't show a
-shortfall. An event's ends together give its support (`unsupported` if any end is; `both_haplotypes`,
-`one_haplotype` or `repeated` when its nuclear ends agree; `mixed` otherwise). It is kept apart from
+shortfall. An event's ends together give its support (`unsupported` if any end is; `all_haplotypes`,
+`some_haplotypes` or `repeated` when its nuclear ends agree; `mixed` otherwise). It is kept apart from
 the direction and its grade, because the reads say whether a join is real and on how many
 haplotypes, not which way the DNA went.
 
 Without a table, `--reads` reads FASTA, FASTQ, SAM, BAM or CRAM once and counts only the k-mers
-mmom needs (mmkt 0.2's `Counter::count_set`, from crates.io). With no histogram, the depth comes
-from the counts of 200,000 single-copy nuclear k-mers. The two tiers count alike: on planted
+mmom needs (mmkt's `Counter::count_set`). With no histogram, the depth of one copy comes from the
+sampled k-mers and the variants of one in fifty of them (those one substitution away that the
+assembly lacks: the other haplotypes' alleles). The two tiers count alike: on planted
 reads every junction's counts are identical. `mmom reads RUN/` adds read evidence to a finished run
 from its `state.tsv`, byte for byte as `scan --kmers` would have written it. The third tier,
 recruiting the reads that span a whole insert and placing them with mmat, is deferred to after

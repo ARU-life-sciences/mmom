@@ -794,18 +794,19 @@ fn opt1(x: Option<f64>) -> String {
 /// reads lack, their median read count (`cross`), the flank's and the
 /// insert's median counts, the crossing k-mers' median copies in this
 /// compartment and the count their copies in other compartments should give
-/// (`elsewhere`), the depth the call is made against (the nucleus's over both
-/// haplotypes, or the organelle's) and `cross` over it, where the counts
-/// step (bases from the breakpoint), the call, and the event's support.
+/// (`elsewhere`), the depth the call is made against (the nucleus's over all
+/// its copies, or the organelle's) and `cross` over it, where the counts
+/// step (bases from the breakpoint), the call, the haplotypes holding the
+/// join (`M/P`, M of the nucleus's P), and the event's support.
 pub fn junctions(w: &mut dyn Write, c: &Compartments, evs: &[Event], ev: &crate::reads::Evidence) -> std::io::Result<()> {
     writeln!(
         w,
-        "event\tside\tcomp\tseq\tend\tbreakpoint\tmoved\tcrossing\tmissing\tcross\tflank\tinsert\tcopies\telsewhere\tdepth\tcross_depth\tstep\tcall\tsupport"
+        "event\tside\tcomp\tseq\tend\tbreakpoint\tmoved\tcrossing\tmissing\tcross\tflank\tinsert\tcopies\telsewhere\tdepth\tcross_depth\tstep\tcall\thaplotypes\tsupport"
     )?;
     for j in &ev.junctions {
         writeln!(
             w,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.1}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.1}\t{}\t{}\t{}\t{}\t{}",
             evs[j.event].id,
             j.on.name(),
             c.list[j.comp].name,
@@ -824,6 +825,7 @@ pub fn junctions(w: &mut dyn Write, c: &Compartments, evs: &[Event], ev: &crate:
             j.cross.filter(|_| j.depth > 0.0).map_or("-".to_string(), |x| format!("{:.2}", x / j.depth)),
             j.step.map_or("-".to_string(), |s| s.to_string()),
             j.call.name(),
+            j.haplotypes.map_or("-".to_string(), |m| format!("{m}/{}", ev.depth.ploidy)),
             ev.support[j.event].name(),
         )?;
     }
@@ -833,14 +835,17 @@ pub fn junctions(w: &mut dyn Write, c: &Compartments, evs: &[Event], ev: &crate:
 /// `reads.tsv`: one row for the reads ([`crate::reads`]): the source
 /// (`table` or `reads`) and its files, k, where the nuclear depth came from
 /// (`histogram`, `sample` or `given`) with the peaks found
-/// (`count:relative height`), the depth over both haplotypes and on one,
-/// each organelle's depth, the events and junctions tested, the junctions
-/// by call and the events by support.
+/// (`count:relative height`), the depth over all the nucleus's copies and
+/// on one, the ploidy (copies of each place) and where it came from, the
+/// read counts of the assembly's single-copy k-mers by copies (the share at
+/// each multiple of one copy's depth), each organelle's depth, the events
+/// and junctions tested, the junctions by call, the events by support, and
+/// the events on all or some haplotypes by how many (`M/P`).
 pub fn reads(w: &mut dyn Write, c: &Compartments, evs: &[Event], ev: &crate::reads::Evidence) -> std::io::Result<()> {
     use crate::reads::{Call, Source, Support};
     writeln!(
         w,
-        "source\tpath\tk\tdepth_from\tpeaks\tdepth_both\tdepth_one\torganelle_depth\tevents\tevents_tested\tjunctions\tcalls\tsupport"
+        "source\tpath\tk\tdepth_from\tpeaks\tdepth_all\tdepth_one\tploidy\tploidy_from\tcopies\torganelle_depth\tevents\tevents_tested\tjunctions\tcalls\tsupport\thaplotypes"
     )?;
     let (source, path) = match &ev.reads.source {
         Source::Table(p) => ("table", p.display().to_string()),
@@ -865,22 +870,32 @@ pub fn reads(w: &mut dyn Write, c: &Compartments, evs: &[Event], ev: &crate::rea
         .filter(|x| x.1 > 0)
         .map(|(k, n)| format!("{}:{n}", k.name()))
         .collect();
+    let copies: Vec<String> = ev.depth.copies.iter().map(|(m, x)| format!("{m}:{x:.3}")).collect();
+    let mut by: std::collections::BTreeMap<u32, usize> = std::collections::BTreeMap::new();
+    for m in ev.haplotypes.iter().flatten() {
+        *by.entry(*m).or_default() += 1;
+    }
+    let haps: Vec<String> = by.iter().map(|(m, n)| format!("{m}/{}:{n}", ev.depth.ploidy)).collect();
     let list = |v: Vec<String>| if v.is_empty() { "-".to_string() } else { v.join(",") };
     writeln!(
         w,
-        "{}\t{}\t{}\t{}\t{}\t{:.1}\t{:.1}\t{}\t{}\t{}\t{}\t{}\t{}",
+        "{}\t{}\t{}\t{}\t{}\t{:.1}\t{:.1}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
         source,
         path,
         ev.k,
         ev.depth.from,
         list(peaks),
-        ev.depth.both,
-        ev.depth.both / 2.0,
+        ev.depth.all,
+        ev.depth.one(),
+        ev.depth.ploidy,
+        ev.depth.ploidy_from,
+        list(copies),
         list(orgs),
         evs.len(),
         ev.support.iter().filter(|&&s| s != Support::Untested).count(),
         ev.junctions.len(),
         list(calls),
         list(support),
+        list(haps),
     )
 }

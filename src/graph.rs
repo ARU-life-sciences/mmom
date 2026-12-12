@@ -613,13 +613,13 @@ impl Graph {
     }
 
     /// Each piece's verdict from the [`Profile`]s of [`Graph::windows`] (in
-    /// that order), at k-mer length `k`: `depth` is the nucleus's over both
-    /// haplotypes; `nuclear` and `plastid` the indices of the nucleus and the
+    /// that order), at k-mer length `k`: `depth` is the nucleus's over its
+    /// `ploidy` copies; `nuclear` and `plastid` the indices of the nucleus and the
     /// plastid in the profiles' copies, when they have them (without a
     /// nuclear assembly nothing is known of nuclear copies); the organelle's
     /// own depth is the median count of the k-mers of the segments at the
     /// graph's depth.
-    pub fn assess(&self, profiles: &[Profile], k: usize, depth: f64, nuclear: Option<usize>, plastid: Option<usize>) -> Assessment {
+    pub fn assess(&self, profiles: &[Profile], k: usize, depth: f64, ploidy: u32, nuclear: Option<usize>, plastid: Option<usize>) -> Assessment {
         let low_windows: usize = self.pieces.iter().map(|p| p.segments.len()).sum();
         let join_windows: usize = self.pieces.iter().map(|p| p.boundary.len()).sum();
         assert_eq!(profiles.len(), low_windows + join_windows + self.segments.iter().filter(|s| !s.low).count(), "a profile for each window");
@@ -693,7 +693,7 @@ impl Graph {
             let verdict = if plastid_share.is_some_and(|s| s >= 0.5) && read_depth.is_some_and(|d| d >= 1.0) && unsupported < tested.len().max(1) {
                 Verdict::PlastidCopy
             } else {
-                verdict(read_depth, kmers, tested.len(), unsupported, nuclear_share, nuclear_copies, depth, organelle)
+                verdict(read_depth, kmers, tested.len(), unsupported, nuclear_share, nuclear_copies, depth, ploidy, organelle)
             };
             out.push(PieceEvidence { kmers, read_depth, nuclear_share, shares, plastid_share, joins: tested.len(), unsupported, verdict });
         }
@@ -705,7 +705,7 @@ impl Graph {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct Assessment {
-    /// The nucleus's depth over both haplotypes.
+    /// The nucleus's depth over all its copies.
     pub depth: f64,
     /// The organelle's: the median read count of its graph-depth segments' k-mers.
     pub organelle: f64,
@@ -752,7 +752,8 @@ pub enum Verdict {
     /// At half the organelle's depth or more: as common as the organelle's
     /// main forms (the graph's depths misjudged it).
     Organelle,
-    /// Present, under a quarter of the nucleus's depth.
+    /// Present, under half of one nuclear haplotype's depth (a quarter of
+    /// the nucleus's in a diploid).
     Low,
     /// Its own k-mers absent, or no join of it to the rest of the graph in
     /// the reads: the graph made it.
@@ -789,7 +790,7 @@ impl Verdict {
 /// A piece's verdict: `read_depth` the median count of its `kmers` own
 /// k-mers; `joins` tested, `unsupported` of them; `nuclear_share` of its
 /// k-mers in the nuclear assembly (with one) and their median copies there;
-/// `depth` the nucleus's, `organelle` the organelle's.
+/// `depth` the nucleus's over its `ploidy` copies, `organelle` the organelle's.
 #[allow(clippy::too_many_arguments)]
 pub fn verdict(
     read_depth: Option<f64>,
@@ -799,6 +800,7 @@ pub fn verdict(
     nuclear_share: Option<f64>,
     nuclear_copies: Option<f64>,
     depth: f64,
+    ploidy: u32,
     organelle: f64,
 ) -> Verdict {
     if kmers == 0 {
@@ -809,7 +811,7 @@ pub fn verdict(
         return Verdict::Absent;
     }
     let n = depth.max(1e-9);
-    if d < 0.25 * n {
+    if d < 0.5 * n / ploidy.max(1) as f64 {
         return Verdict::Low;
     }
     let in_nucleus = nuclear_share.is_some_and(|s| s >= 0.5);
@@ -986,18 +988,21 @@ mod tests {
     fn verdicts_follow_the_depths() {
         use Verdict::*;
         let (n, o) = (40.0, 2000.0);
-        assert_eq!(verdict(Some(38.0), 500, 2, 0, Some(0.9), Some(1.0), n, o), NuclearCopy);
-        assert_eq!(verdict(Some(38.0), 500, 2, 0, Some(0.1), None, n, o), NuclearDepth);
-        assert_eq!(verdict(Some(38.0), 500, 2, 0, None, None, n, o), NuclearDepth);
+        assert_eq!(verdict(Some(38.0), 500, 2, 0, Some(0.9), Some(1.0), n, 2, o), NuclearCopy);
+        assert_eq!(verdict(Some(38.0), 500, 2, 0, Some(0.1), None, n, 2, o), NuclearDepth);
+        assert_eq!(verdict(Some(38.0), 500, 2, 0, None, None, n, 2, o), NuclearDepth);
         // two nuclear copies, read twice as deep
-        assert_eq!(verdict(Some(80.0), 500, 2, 0, Some(0.9), Some(2.0), n, o), NuclearCopy);
-        assert_eq!(verdict(Some(300.0), 500, 2, 0, Some(0.0), None, n, o), MinorOrganelle);
-        assert_eq!(verdict(Some(1500.0), 500, 2, 0, None, None, n, o), Organelle);
-        assert_eq!(verdict(Some(5.0), 500, 2, 0, None, None, n, o), Low);
-        assert_eq!(verdict(Some(0.0), 500, 2, 2, None, None, n, o), Absent);
-        assert_eq!(verdict(Some(30.0), 500, 2, 2, None, None, n, o), Absent);
-        assert_eq!(verdict(None, 0, 2, 0, None, None, n, o), Shared);
-        assert_eq!(verdict(None, 500, 2, 0, None, None, n, o), Untested);
+        assert_eq!(verdict(Some(80.0), 500, 2, 0, Some(0.9), Some(2.0), n, 2, o), NuclearCopy);
+        assert_eq!(verdict(Some(300.0), 500, 2, 0, Some(0.0), None, n, 2, o), MinorOrganelle);
+        assert_eq!(verdict(Some(1500.0), 500, 2, 0, None, None, n, 2, o), Organelle);
+        assert_eq!(verdict(Some(5.0), 500, 2, 0, None, None, n, 2, o), Low);
+        // a tetraploid's copy on one haplotype of four is at a quarter of the depth, not low
+        assert_eq!(verdict(Some(0.3 * n), 500, 2, 0, Some(0.9), Some(1.0), n, 4, o), NuclearCopy);
+        assert_eq!(verdict(Some(0.2 * n), 500, 2, 0, Some(0.9), Some(1.0), n, 2, o), Low);
+        assert_eq!(verdict(Some(0.0), 500, 2, 2, None, None, n, 2, o), Absent);
+        assert_eq!(verdict(Some(30.0), 500, 2, 2, None, None, n, 2, o), Absent);
+        assert_eq!(verdict(None, 0, 2, 0, None, None, n, 2, o), Shared);
+        assert_eq!(verdict(None, 500, 2, 0, None, None, n, 2, o), Untested);
     }
 
     #[test]

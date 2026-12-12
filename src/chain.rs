@@ -103,8 +103,10 @@ pub struct ChainReads {
     pub nuclear: Counts,
     /// Across the would-be join on the mitochondrion.
     pub organelle: Option<Counts>,
-    /// The nucleus's depth over both haplotypes.
+    /// The nucleus's depth over all its copies.
     pub depth: f64,
+    /// The nucleus's copies of each place (its ploidy).
+    pub ploidy: u32,
     /// The call.
     pub call: ChainCall,
 }
@@ -115,7 +117,8 @@ pub struct ChainReads {
 pub enum ChainCall {
     /// The nucleus's join is not in the reads: the assembly made it.
     Unsupported,
-    /// In the reads below a quarter of the nucleus's depth.
+    /// In the reads below half of one nuclear haplotype's depth (a quarter
+    /// of the nucleus's in a diploid).
     Low,
     /// The mitochondrion's assembled sequence holds the join: carried as a unit.
     Assembled,
@@ -337,26 +340,26 @@ fn counts(p: &Profile, k: usize, nuclear: usize, mt: Option<usize>) -> Counts {
 }
 
 /// Sets each chain's read evidence from the [`Profile`]s of [`windows`] (in
-/// that order), at k-mer length `k`, the nucleus's depth over both
-/// haplotypes `depth`.
-pub fn assess(comps: &Compartments, chains: &mut [Chain], profiles: &[Profile], k: usize, depth: f64) {
+/// that order), at k-mer length `k`, the nucleus's depth `depth` over its
+/// `ploidy` copies.
+pub fn assess(comps: &Compartments, chains: &mut [Chain], profiles: &[Profile], k: usize, depth: f64, ploidy: u32) {
     let mt = comps.find("mito");
     let nuclear = comps.list.iter().position(|c| c.is_nuclear()).expect("a nucleus");
     let mut it = profiles.iter();
     for c in chains {
         let n = counts(it.next().expect("a window per join"), k, nuclear, mt);
         let o = c.mito.map(|_| counts(it.next().expect("a window per mitochondrial join"), k, nuclear, mt));
-        let call = call(&c.join, &n, o.as_ref(), depth);
-        c.reads = Some(ChainReads { nuclear: n, organelle: o, depth, call });
+        let call = call(&c.join, &n, o.as_ref(), depth, ploidy);
+        c.reads = Some(ChainReads { nuclear: n, organelle: o, depth, ploidy, call });
     }
 }
 
 /// An internal join's call (see [`ChainCall`]).
-pub fn call(join: &OrganelleJoin, n: &Counts, o: Option<&Counts>, depth: f64) -> ChainCall {
+pub fn call(join: &OrganelleJoin, n: &Counts, o: Option<&Counts>, depth: f64, ploidy: u32) -> ChainCall {
     if n.crossing == 0 || n.missing * 4 >= n.crossing {
         return ChainCall::Unsupported;
     }
-    if n.cross.unwrap_or(0.0) < 0.25 * depth {
+    if n.cross.unwrap_or(0.0) < 0.5 * depth / ploidy.max(1) as f64 {
         return ChainCall::Low;
     }
     match join {
@@ -387,17 +390,21 @@ mod tests {
         use ChainCall::*;
         let d = 40.0;
         let good = counts(30, 0, 40.0, 1.0);
-        assert_eq!(call(&OrganelleJoin::Assembled, &counts(30, 10, 40.0, 1.0), None, d), Unsupported);
-        assert_eq!(call(&OrganelleJoin::Assembled, &counts(30, 0, 5.0, 1.0), None, d), Low);
-        assert_eq!(call(&OrganelleJoin::Assembled, &good, None, d), Assembled);
-        assert_eq!(call(&OrganelleJoin::Isoform("a+>b+".into()), &good, None, d), Isoform);
-        assert_eq!(call(&OrganelleJoin::NoMtpt, &good, None, d), NoMtpt);
+        assert_eq!(call(&OrganelleJoin::Assembled, &counts(30, 10, 40.0, 1.0), None, d, 2), Unsupported);
+        assert_eq!(call(&OrganelleJoin::Assembled, &counts(30, 0, 5.0, 1.0), None, d, 2), Low);
+        // under half of one haplotype's depth is low: in a tetraploid a join on one haplotype of
+        // four is read at a quarter of the depth
+        assert_eq!(call(&OrganelleJoin::Assembled, &counts(30, 0, 8.0, 1.0), None, d, 2), Low);
+        assert_eq!(call(&OrganelleJoin::Assembled, &counts(30, 0, 8.0, 1.0), None, d, 4), Assembled);
+        assert_eq!(call(&OrganelleJoin::Assembled, &good, None, d, 2), Assembled);
+        assert_eq!(call(&OrganelleJoin::Isoform("a+>b+".into()), &good, None, d, 2), Isoform);
+        assert_eq!(call(&OrganelleJoin::NoMtpt, &good, None, d, 2), NoMtpt);
         let un = OrganelleJoin::Unassembled;
-        assert_eq!(call(&un, &good, Some(&counts(30, 0, 400.0, 0.0)), d), OrganelleReads);
-        assert_eq!(call(&un, &good, Some(&counts(30, 0, 40.0, 0.0)), d), NuclearLevel);
+        assert_eq!(call(&un, &good, Some(&counts(30, 0, 400.0, 0.0)), d, 2), OrganelleReads);
+        assert_eq!(call(&un, &good, Some(&counts(30, 0, 40.0, 0.0)), d, 2), NuclearLevel);
         // the would-be join is the nuclear copy's own, read at its two copies' depth
-        assert_eq!(call(&un, &good, Some(&counts(30, 0, 80.0, 2.0)), d), NuclearLevel);
-        assert_eq!(call(&un, &good, Some(&counts(30, 30, 0.0, 0.0)), d), Absent);
-        assert_eq!(call(&un, &good, None, d), Absent);
+        assert_eq!(call(&un, &good, Some(&counts(30, 0, 80.0, 2.0)), d, 2), NuclearLevel);
+        assert_eq!(call(&un, &good, Some(&counts(30, 30, 0.0, 0.0)), d, 2), Absent);
+        assert_eq!(call(&un, &good, None, d, 2), Absent);
     }
 }

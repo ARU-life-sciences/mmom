@@ -1,2 +1,2 @@
 genome	reads	depth_table	depth_reads	depth_reads_from	junctions	same_call	events	same_support	cross_ratio_q1	cross_ratio_median	cross_ratio_q3	calls_differing
-ath	/lustre/scratch122/tol/data/a/9/2/8/7/3/Arabidopsis_thaliana/genomic_data/ddAraThal4/pacbio/m64229e_210401_095137.ccs.bc1008_BAK8A_OA--bc1008_BAK8A_OA.bam	78.0	79.0	sample	1830	1826	510	508	1.0	1.0	1.0	both>unclear:3,one_insert>one_region:1
+ath	/lustre/scratch122/tol/data/a/9/2/8/7/3/Arabidopsis_thaliana/genomic_data/ddAraThal4/pacbio/m64229e_210401_095137.ccs.bc1008_BAK8A_OA--bc1008_BAK8A_OA.bam	78.4	78.6	sample	1848	1847	510	510	1.0	1.0	1.0	some_insert>some_region:1

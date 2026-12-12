@@ -91,7 +91,7 @@ fn data() -> PathBuf {
         mmom(&base, &["simulate", "source.fa", "-o", ".", "--kinds", "numt,nupt,mtpt,nuclear-in-mito", "-n", "5",
             "--length", "300-2500", "--identity", "92-100", "--spacing", "2500", "--seed", "9", "--no-provenance",
             "--reads", "60", "--organelle-depth", "4", "--read-length", "4k-8k", "--het", "0",
-            "--one-haplotype", "0.3", "--unread", "0.2"]);
+            "--some-haplotypes", "0.3", "--unread", "0.2"]);
         let h = mmkt::Counter::new(31)
             .unwrap()
             .threads(2)
@@ -115,9 +115,9 @@ fn support(dir: &Path) -> HashMap<String, String> {
 fn expected(t: &Row) -> &'static str {
     match (t["reads"].as_str(), t["kind"].as_str()) {
         ("none", _) => "unsupported",
-        ("one", _) => "one_haplotype",
+        ("1/2", _) => "some_haplotypes",
         (_, "mtpt") => "all_copies",
-        _ => "both_haplotypes",
+        _ => "all_haplotypes",
     }
 }
 
@@ -127,7 +127,8 @@ fn planted_transfers_in_no_read_are_unsupported_and_the_rest_on_their_haplotypes
     let truth = rows(&base.join("truth.tsv"));
     assert_eq!(truth.len(), 20);
     let count = |z: &str| truth.iter().filter(|t| t["reads"] == z).count();
-    assert!(count("none") >= 2 && count("one") >= 2 && count("both") >= 8, "{} {} {}", count("none"), count("one"), count("both"));
+    let both = count("2/2") + count("all");
+    assert!(count("none") >= 2 && count("1/2") >= 2 && both >= 8, "{} {} {both}", count("none"), count("1/2"));
     for (flag, source) in [("--reads", "reads.fa"), ("--kmers", "table.ktab")] {
         let out = base.join(format!("scan{flag}"));
         let _ = fs::remove_dir_all(&out);
@@ -145,10 +146,12 @@ fn planted_transfers_in_no_read_are_unsupported_and_the_rest_on_their_haplotypes
             }
         }
         assert!(wrong.is_empty() && mixed <= 1, "{flag}: {right} right, {mixed} mixed, wrong: {wrong:?}");
-        // the depth over both haplotypes, from the table's histogram or the sampled k-mers
+        // the depth over both haplotypes, from the table's histogram or the sampled k-mers; the
+        // haplotypes alike, so two are assumed
         let reads = rows(&out.join("reads.tsv"));
-        let d: f64 = reads[0]["depth_both"].parse().unwrap();
+        let d: f64 = reads[0]["depth_all"].parse().unwrap();
         assert!((52.0..=62.0).contains(&d), "{flag}: {reads:?}");
+        assert_eq!((reads[0]["ploidy"].as_str(), reads[0]["ploidy_from"].as_str()), ("2", "assumed"));
         assert_eq!(reads[0]["depth_from"], if flag == "--kmers" { "histogram" } else { "sample" });
     }
     // the reads and the table count alike
@@ -197,4 +200,63 @@ fn reads_added_to_a_finished_run_are_as_if_scanned_with_them() {
     assert!(state.contains("--kmers=") && !state.contains("--reads="), "{state}");
     let reads = rows(&added.join("reads.tsv"));
     assert_eq!(reads[0]["source"], "table");
+}
+
+/// A tetraploid: the same random nucleus read from four haplotypes (each 0.2% from the first, the
+/// assembly's) at a depth of 80 over all four, 8 NUMTs and 8 NUPTs, 70% of them on one to three
+/// of the four and 10% in no read. Nothing tells mmom the ploidy: it must find four copies of each
+/// place, and the haplotypes each transfer is on.
+#[test]
+fn a_tetraploids_transfers_are_counted_on_their_haplotypes() {
+    let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join("reads4");
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(&base).unwrap();
+    let mut r = Rng(0x0004_EAD5_2026);
+    let mut fa = Vec::new();
+    for (name, desc, n) in [("chr1", "", 250_000), ("chr2", "", 250_000), ("mt", " organelle: mitochondrion", 60_000), ("pt", " organelle: plastid:chloroplast", 50_000)] {
+        fa.extend_from_slice(format!(">{name}{desc}\n").as_bytes());
+        fa.extend_from_slice(&r.seq(n));
+        fa.push(b'\n');
+    }
+    fs::write(base.join("source.fa"), fa).unwrap();
+    #[rustfmt::skip]
+    mmom(&base, &["simulate", "source.fa", "-o", ".", "--kinds", "numt,nupt", "-n", "8",
+        "--length", "300-2500", "--identity", "92-100", "--spacing", "2500", "--seed", "4", "--no-provenance",
+        "--reads", "80", "--ploidy", "4", "--organelle-depth", "4", "--read-length", "4k-8k", "--het", "0.002",
+        "--some-haplotypes", "0.7", "--unread", "0.1"]);
+    mmkt::Counter::new(31).unwrap().threads(2).count_files_to(&[base.join("reads.fa")], base.join("table"), Some(&mmkt::TableOptions::default())).unwrap();
+    let truth = rows(&base.join("truth.tsv"));
+    let count = |z: &str| truth.iter().filter(|t| t["reads"] == z).count();
+    assert!(["1/4", "2/4", "3/4", "4/4"].iter().all(|z| count(z) >= 1), "{:?}", truth.iter().map(|t| &t["reads"]).collect::<Vec<_>>());
+    for (flag, source) in [("--kmers", "table.ktab"), ("--reads", "reads.fa")] {
+        let out = base.join(format!("scan{flag}"));
+        let _ = fs::remove_dir_all(&out);
+        mmom(&base, &["scan", "genome.fa", flag, source, "--no-provenance", "-o", out.to_str().unwrap()]);
+        let reads = rows(&out.join("reads.tsv"));
+        assert_eq!((reads[0]["ploidy"].as_str(), reads[0]["ploidy_from"].as_str()), ("4", "measured"), "{flag}: {reads:?}");
+        let d: f64 = reads[0]["depth_all"].parse().unwrap();
+        assert!((72.0..=84.0).contains(&d), "{flag}: {reads:?}");
+        let events = rows(&out.join("events.tsv"));
+        let junctions = rows(&out.join("junctions.tsv"));
+        let (mut right, mut wrong) = (0, Vec::new());
+        for t in &truth {
+            let ev = &found(t, &events)["event"];
+            let mine: Vec<&Row> = junctions.iter().filter(|j| &j["event"] == ev).collect();
+            let support = mine[0]["support"].as_str();
+            let haps: Vec<&str> = mine.iter().filter(|j| j["comp"] == "nuclear" && j["call"] != "no_join").map(|j| j["haplotypes"].as_str()).collect();
+            let ok = match t["reads"].as_str() {
+                "none" => support == "unsupported",
+                "4/4" => support == "all_haplotypes" && haps.iter().all(|&h| h == "4/4"),
+                z => support == "some_haplotypes" && haps.iter().all(|&h| h == z),
+            };
+            if ok {
+                right += 1;
+            } else {
+                wrong.push(format!("{} {} reads {}: {support} {haps:?}", t["id"], t["kind"], t["reads"]));
+            }
+        }
+        // the haplotypes of a transfer on some of four are read from k-mer counts a quarter apart: one
+        // may fall between two
+        assert!(wrong.len() <= 1, "{flag}: {right} right, wrong: {wrong:?}");
+    }
 }

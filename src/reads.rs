@@ -2,9 +2,10 @@
 //!
 //! Where an inserted stretch meets its host's flank, the k-mers that cross
 //! the join occur only in reads from that place. Their count in the reads is
-//! the nuclear depth over both haplotypes for an insert on both, half that
-//! for an insert on one, and nothing for a join the assembly made that no
-//! molecule has (a misassembly, or an organelle read or contig taken into a
+//! the nuclear depth over all the genome's copies of the place for an insert
+//! on all of them (both haplotypes of a diploid), M/P of it for an insert on
+//! M of P (half for one of two), and nothing for a join the assembly made
+//! that no molecule has (a misassembly, or an organelle read or contig taken into a
 //! nuclear scaffold). mmom counts them in a k-mer table of the reads
 //! ([`Source::Table`], FastK's or mmkt's `.ktab`; ToL keeps a HiFi k31 table
 //! for every species) or straight from the reads ([`Source::Reads`]: only
@@ -30,15 +31,16 @@
 //!   two-fold, is given as a check ([`Junction::step`]): a young insert,
 //!   counted with its organelle's reads, steps up right at the join.
 //!
-//! The nuclear depth over both haplotypes comes from the peaks of the reads'
+//! The nuclear depth over all copies comes from the peaks of the reads'
 //! k-mer histogram (the table's `.hist`, [`depth_of`]: mmkt's depth of one
 //! copy, times the multiple of it that is the genome's own), else from the
 //! counts of a sample of the assembly's single-copy nuclear k-mers, which
 //! peak in the same places; an organelle's depth is the median count of its
-//! k-mers. [`Call`] then says what one end's counts mean, and [`Support`] what
-//! an event's ends say together. The reads' evidence is kept apart from the
-//! direction: it says whether a join is real and on how many haplotypes, not
-//! which way the DNA went.
+//! k-mers. The copies of each place, the ploidy P ([`Depth::ploidy`]), are
+//! measured too, so a polyploid needs nothing given. [`Call`] then says what
+//! one end's counts mean, and [`Support`] what an event's ends say together.
+//! The reads' evidence is kept apart from the direction: it says whether a
+//! join is real and on how many haplotypes, not which way the DNA went.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -58,6 +60,10 @@ pub const EXTEND: u64 = 50;
 pub const SAMPLE: usize = 200_000;
 /// One k-mer every this many bases of an organelle, for its depth.
 const ORGANELLE_STEP: u64 = 50;
+/// Of the sampled nuclear k-mers, one in this many has its variants counted
+/// (the k-mers one substitution from it), for the depth of one copy when
+/// there is no histogram ([`variants`]).
+const VARIANT_EVERY: usize = 50;
 
 /// Where the read k-mers come from.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -78,19 +84,22 @@ pub struct Reads {
     pub source: Source,
     /// The k-mer length for [`Source::Reads`] (a table has its own).
     pub k: usize,
-    /// The nuclear depth over both haplotypes, if known; else it is found.
+    /// The nuclear depth over all the genome's copies, if known; else it is found.
     pub depth: Option<f64>,
+    /// The genome's copies of each place (haplotypes), if known; else it is
+    /// found ([`Depth::ploidy`]).
+    pub ploidy: Option<u32>,
 }
 
 impl Reads {
     /// A k-mer table of the reads.
     pub fn table(path: impl Into<PathBuf>) -> Reads {
-        Reads { source: Source::Table(path.into()), k: 31, depth: None }
+        Reads { source: Source::Table(path.into()), k: 31, depth: None, ploidy: None }
     }
 
     /// Read files, counted at k = 31.
     pub fn files<P: Into<PathBuf>>(paths: impl IntoIterator<Item = P>) -> Reads {
-        Reads { source: Source::Reads(paths.into_iter().map(Into::into).collect()), k: 31, depth: None }
+        Reads { source: Source::Reads(paths.into_iter().map(Into::into).collect()), k: 31, depth: None, ploidy: None }
     }
 
     /// The files read: the table (its `.ktab`), or the reads.
@@ -149,15 +158,17 @@ impl End {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
 pub enum Call {
-    /// In the nucleus, on both haplotypes: the crossing k-mers as deep as the
-    /// flank, which is at the depth of both.
-    Both,
-    /// In the nucleus, the insert on one haplotype: the crossing k-mers about
-    /// half as deep as the flank (at most 0.65 of it).
-    OneInsert,
-    /// In the nucleus, the whole region on one haplotype: flank and crossing
-    /// k-mers alike at about half the depth of both.
-    OneRegion,
+    /// In the nucleus, on all the haplotypes (both of a diploid): the
+    /// crossing k-mers as deep as the flank, which is at the depth of all.
+    All,
+    /// In the nucleus, the insert on some haplotypes, M of P: the crossing
+    /// k-mers about M/P as deep as the flank (in a diploid one of two, at
+    /// most 0.65 of it; [`haplotypes_of`]).
+    SomeInsert,
+    /// In the nucleus, the whole region on some haplotypes, the insert on
+    /// each of them: flank and crossing k-mers alike at about M/P of the
+    /// depth of all (half in a diploid).
+    SomeRegion,
     /// Repeated: the compartment holds the crossing k-mers N times and the
     /// reads as often (at least 0.75 × what the N copies and any elsewhere
     /// should give), or copies elsewhere would give over twice this
@@ -176,9 +187,10 @@ pub enum Call {
     /// In an organelle, under 0.75 of its depth: some copies have the join (an
     /// isoform, heteroplasmy, or nuclear DNA taken into the organelle's assembly).
     SomeCopies,
-    /// Between one haplotype and both (0.65-0.75 of the flank).
+    /// Between two numbers of haplotypes (in a diploid, 0.65-0.75 of the flank).
     Unclear,
-    /// Present, under a quarter of the depth.
+    /// Present, under half of one haplotype's depth (a quarter of the depth
+    /// in a diploid).
     Low,
     /// A quarter or more of the crossing k-mers absent from the reads: no
     /// molecule has this join.
@@ -191,9 +203,9 @@ impl Call {
     /// The name in `junctions.tsv`.
     pub fn name(self) -> &'static str {
         match self {
-            Call::Both => "both",
-            Call::OneInsert => "one_insert",
-            Call::OneRegion => "one_region",
+            Call::All => "all_haplotypes",
+            Call::SomeInsert => "some_insert",
+            Call::SomeRegion => "some_region",
             Call::Repeated => "repeated",
             Call::ExcessCopies => "excess_copies",
             Call::AllCopies => "all_copies",
@@ -207,9 +219,9 @@ impl Call {
 
     /// Every call, in table order.
     pub const ALL: [Call; 11] = [
-        Call::Both,
-        Call::OneInsert,
-        Call::OneRegion,
+        Call::All,
+        Call::SomeInsert,
+        Call::SomeRegion,
         Call::Repeated,
         Call::ExcessCopies,
         Call::AllCopies,
@@ -225,10 +237,11 @@ impl Call {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
 pub enum Support {
-    /// Every nuclear junction on both haplotypes.
-    BothHaplotypes,
-    /// Every nuclear junction on one haplotype (the insert's, or its region's).
-    OneHaplotype,
+    /// Every nuclear junction on all the haplotypes (both of a diploid).
+    AllHaplotypes,
+    /// Every nuclear junction on some haplotypes only (the insert's, or its
+    /// region's; one of a diploid's two).
+    SomeHaplotypes,
     /// Every nuclear junction repeated, as the assembly has it.
     Repeated,
     /// A junction has more copies in the assembly than in the reads.
@@ -237,10 +250,10 @@ pub enum Support {
     AllCopies,
     /// An organelle junction in some copies only.
     SomeCopies,
-    /// The junctions disagree (one end on both haplotypes, the other on one,
-    /// or unclear).
+    /// The junctions disagree (one end on all the haplotypes, the other on
+    /// some, or unclear).
     Mixed,
-    /// A junction present at under a quarter of the depth.
+    /// A junction present at under half of one haplotype's depth.
     Low,
     /// A junction no read holds: the event is not in the reads as assembled.
     Unsupported,
@@ -252,8 +265,8 @@ impl Support {
     /// The name in `junctions.tsv` and `reads.tsv`.
     pub fn name(self) -> &'static str {
         match self {
-            Support::BothHaplotypes => "both_haplotypes",
-            Support::OneHaplotype => "one_haplotype",
+            Support::AllHaplotypes => "all_haplotypes",
+            Support::SomeHaplotypes => "some_haplotypes",
             Support::Repeated => "repeated",
             Support::ExcessCopies => "excess_copies",
             Support::AllCopies => "all_copies",
@@ -267,8 +280,8 @@ impl Support {
 
     /// Every value, in table order.
     pub const ALL: [Support; 10] = [
-        Support::BothHaplotypes,
-        Support::OneHaplotype,
+        Support::AllHaplotypes,
+        Support::SomeHaplotypes,
         Support::Repeated,
         Support::ExcessCopies,
         Support::AllCopies,
@@ -307,10 +320,10 @@ impl Support {
         if nuclear.is_empty() {
             return if tested.iter().all(|x| matches!(x.1, Call::AllCopies | Call::Repeated)) { Support::AllCopies } else { Support::Mixed };
         }
-        if nuclear.iter().all(|&c| c == Call::Both) {
-            Support::BothHaplotypes
-        } else if nuclear.iter().all(|&c| matches!(c, Call::OneInsert | Call::OneRegion)) {
-            Support::OneHaplotype
+        if nuclear.iter().all(|&c| c == Call::All) {
+            Support::AllHaplotypes
+        } else if nuclear.iter().all(|&c| matches!(c, Call::SomeInsert | Call::SomeRegion)) {
+            Support::SomeHaplotypes
         } else if nuclear.iter().all(|&c| c == Call::Repeated) {
             Support::Repeated
         } else {
@@ -360,25 +373,47 @@ pub struct Junction {
     /// bases from it (positive: past it, into the insert at a left end, the
     /// flank at a right end).
     pub step: Option<i64>,
-    /// The depth the call is made against: the nucleus's over both
-    /// haplotypes, or the organelle's.
+    /// The depth the call is made against: the nucleus's over all its
+    /// copies, or the organelle's.
     pub depth: f64,
     /// What the counts say.
     pub call: Call,
+    /// For [`Call::All`], [`Call::SomeInsert`] and [`Call::SomeRegion`], the
+    /// haplotypes holding the join, of [`Depth::ploidy`].
+    pub haplotypes: Option<u32>,
 }
 
-/// The nuclear depth over both haplotypes, and where it came from.
+/// The nuclear depth over all the genome's copies of a place, those copies
+/// (the ploidy), and where they came from.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct Depth {
-    /// Read k-mer count of single-copy nuclear sequence on both haplotypes.
-    pub both: f64,
+    /// Read k-mer count of single-copy nuclear sequence on all its copies
+    /// (both haplotypes of a diploid).
+    pub all: f64,
+    /// The genome's copies of each place in the assembly: the haplotypes
+    /// the calls count (2 in a diploid).
+    pub ploidy: u32,
+    /// `given`, `measured` ([`ploidy_of`]) or `assumed` (2: the k-mers show
+    /// no copies apart, as in an inbred line).
+    pub ploidy_from: &'static str,
     /// `histogram` (the table's), `sample` (single-copy assembly k-mers),
     /// `sample, histogram unclear` (the same, the table's histogram set aside
     /// by [`histogram_depth`]) or `given`.
     pub from: &'static str,
     /// The peaks found, as (count, height relative to the highest).
     pub peaks: Vec<(u32, f64)>,
+    /// How the sampled nuclear k-mers single-copy in the assembly lie on the
+    /// copies of their place: [`ploidy_of`]'s weights (of at least 0.005),
+    /// as (copies, weight); empty when not sampled.
+    pub copies: Vec<(u32, f64)>,
+}
+
+impl Depth {
+    /// The depth of one haplotype: of all, over the ploidy.
+    pub fn one(&self) -> f64 {
+        self.all / self.ploidy.max(1) as f64
+    }
 }
 
 /// What the reads say of a run's events.
@@ -398,6 +433,9 @@ pub struct Evidence {
     pub junctions: Vec<Junction>,
     /// Per event, what its junctions say together.
     pub support: Vec<Support>,
+    /// Per event on all or some haplotypes, how many when its nuclear
+    /// junctions agree.
+    pub haplotypes: Vec<Option<u32>>,
     /// Seconds taken (not in the tables, which stay the same run to run).
     pub seconds: f64,
 }
@@ -594,6 +632,28 @@ pub(crate) fn canonical_at(bases: &[u8], s: usize, k: usize) -> Option<u128> {
     Some(f.min(r))
 }
 
+/// The k-mers one substitution from `x` (a canonical code of `k` bases),
+/// canonical: 3k of them. Where `x` lies on a variable place of the genome,
+/// the other haplotypes' alleles are among them, read at the depth of the
+/// copies that hold them: so the counts of a sample's variants show the
+/// depth of one copy, as a histogram of all the reads' k-mers would, though
+/// only k-mers chosen from the assembly are counted. The rest are absent
+/// from the reads, or read errors seen once or twice.
+pub(crate) fn variants(x: u128, k: usize) -> impl Iterator<Item = u128> {
+    (0..k).flat_map(move |i| {
+        let shift = 2 * i;
+        let c = (x >> shift) & 3;
+        (0..4u128).filter(move |&d| d != c).map(move |d| {
+            let y = (x & !(3u128 << shift)) | (d << shift);
+            let mut r = 0u128;
+            for j in 0..k {
+                r = (r << 2) | (3 - ((y >> (2 * j)) & 3));
+            }
+            y.min(r)
+        })
+    })
+}
+
 /// The sites of every event's ends, in event order.
 fn sites(comps: &Compartments, matches: &[Match], events: &[Event], k: usize) -> Vec<Site> {
     let per: Vec<Vec<Site>> = events
@@ -642,6 +702,7 @@ fn sites(comps: &Compartments, matches: &[Match], events: &[Event], k: usize) ->
                         step: None,
                         depth: 0.0,
                         call: Call::NoJoin,
+                        haplotypes: None,
                     };
                     out.push(Site { j, nuclear, bases, b, flank, insert });
                 }
@@ -741,20 +802,144 @@ fn genome_counts_in(genomes: &[(&mmat::Genome, &[bool])], keys: &[u128], k: usiz
 /// multiple is its duplicated k-mers).
 pub const ALL_COPIES: f64 = 0.25;
 
-/// The depth over all of a genome's copies and the histogram's peaks, as
-/// (count, height relative to the highest), from mmkt's
-/// [`copy_depth`](mmkt::Histogram::copy_depth): the depth of one copy times
-/// the highest multiple of it whose peak is at least [`ALL_COPIES`] as high
-/// as the highest. In a heterozygous diploid that is the k-mers on both
+/// What a k-mer histogram's peaks give ([`depth_of`], [`histogram_depth`]).
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct Peaks {
+    /// The depth over all the genome's copies.
+    pub all: f64,
+    /// The depth of one copy, on whose multiples the peaks lie (mmkt's).
+    pub copy: f64,
+    /// The multiple of `copy` that `all` is: the genome's copies as the
+    /// histogram shows them (1 with one peak, whatever the copies).
+    pub copies: u32,
+    /// The peaks, as (count, height relative to the highest).
+    pub peaks: Vec<(u32, f64)>,
+}
+
+/// The depth over all of a genome's copies and the histogram's peaks, from
+/// mmkt's [`copy_depth`](mmkt::Histogram::copy_depth): the depth of one copy
+/// times the highest multiple of it whose peak is at least [`ALL_COPIES`] as
+/// high as the highest. In a heterozygous diploid that is the k-mers on both
 /// haplotypes, at twice the heterozygous peak, whichever of the two is the
 /// higher. `None` with no peak: when the peaks have merged into a slope, or
 /// the error tail hides them.
-pub fn depth_of(h: &mmkt::Histogram) -> Option<(f64, Vec<(u32, f64)>)> {
+pub fn depth_of(h: &mmkt::Histogram) -> Option<Peaks> {
     h.copy_depth().map(|cd| summary(&cd))
 }
 
-fn summary(cd: &mmkt::peaks::CopyDepth) -> (f64, Vec<(u32, f64)>) {
-    (cd.depth * cd.highest_multiple(ALL_COPIES) as f64, cd.peaks.iter().map(|(p, _)| (p.count, p.height)).collect())
+fn summary(cd: &mmkt::peaks::CopyDepth) -> Peaks {
+    let m = cd.highest_multiple(ALL_COPIES);
+    Peaks { all: cd.depth * m as f64, copy: cd.depth, copies: m, peaks: cd.peaks.iter().map(|(p, _)| (p.count, p.height)).collect() }
+}
+
+/// Least weight of a number of copies in [`ploidy_of`]'s fit, over the
+/// largest, for it to count as the genome's own copies of a place.
+pub const PLOIDY_WEIGHT: f64 = 0.25;
+
+/// The fit of [`ploidy_of`]: how the assembly's single-copy k-mers lie on the
+/// genome's copies of their place.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct Copies {
+    /// The copies: the most with at least [`PLOIDY_WEIGHT`] of the largest weight.
+    pub copies: u32,
+    /// The depth of one copy, as fitted (within 5% of the one given).
+    pub copy: f64,
+    /// The weight of each number of copies, 1 to [`mmkt::peaks::MAX_MULTIPLE`]
+    /// (summing to 1 with the background's).
+    pub weights: Vec<(u32, f64)>,
+}
+
+/// The genome's copies of each place in its assembly, from `sample`: the
+/// read counts of nuclear k-mers single-copy in the assembly, as (count,
+/// k-mers), and the depth of one copy `copy`. A k-mer of the assembled
+/// haplotype is read once from each copy of its place that holds it, from
+/// one (a variant of the assembled haplotype alone) to all of them, so the
+/// counts are a mixture of bumps at 1, 2, ... [`MAX_MULTIPLE`](mmkt::peaks::MAX_MULTIPLE)
+/// times `copy`. They are fitted as such (each bump normal, its variance
+/// a fitted multiple of its mean, from 1 to 4; `copy` fitted within 5%; a flat
+/// background for the rest; weights by expectation-maximisation, over the
+/// counts from half a copy to the most copies and a half), and the copies are
+/// the most whose weight is at least [`PLOIDY_WEIGHT`] of the largest.
+/// `None` without a depth of one copy or with too few k-mers (100).
+///
+/// The reads' histogram alone can't tell an autotetraploid's four copies
+/// from a diploid's duplicated k-mers, both at four times one copy's depth,
+/// nor an allotetraploid's k-mers shared by its two subgenomes, which its
+/// assembly holds twice: the assembly's own single-copy k-mers can. Where
+/// the copies are many and differ, as in an autopolyploid, the bumps are
+/// broad and overlap, and the fit still finds them where peaks can't.
+pub fn ploidy_of(sample: impl IntoIterator<Item = (u32, i64)>, copy: f64) -> Option<Copies> {
+    const MAX: usize = mmkt::peaks::MAX_MULTIPLE as usize;
+    if copy.is_nan() || copy <= 0.0 {
+        return None;
+    }
+    let mut by: BTreeMap<u32, f64> = BTreeMap::new();
+    for (c, n) in sample {
+        if n > 0 {
+            *by.entry(c).or_default() += n as f64;
+        }
+    }
+    let mut best: Option<(f64, f64, [f64; MAX + 1])> = None;
+    for g in (0..=10).map(|i| 0.95 + 0.01 * i as f64) {
+        let d = copy * g;
+        let (lo, hi) = ((0.5 * d).ceil() as u32, ((MAX as f64 + 0.5) * d).floor() as u32);
+        let obs: Vec<(f64, f64)> = by.range(lo.max(1)..=hi).map(|(&c, &n)| (c as f64, n)).collect();
+        let total: f64 = obs.iter().map(|x| x.1).sum();
+        if total < 100.0 {
+            continue;
+        }
+        let width = (hi - lo + 1) as f64;
+        for s in [1.0, 1.25, 1.5, 2.0, 2.5, 3.0, 4.0] {
+            // each bump's density at each count, normalised over the range; the background flat
+            let dens: Vec<[f64; MAX + 1]> = obs
+                .iter()
+                .map(|&(c, _)| {
+                    let mut row = [1.0 / width; MAX + 1];
+                    for (m, r) in row.iter_mut().enumerate().skip(1) {
+                        let mu = m as f64 * d;
+                        let var = s * mu;
+                        *r = (-(c - mu).powi(2) / (2.0 * var)).exp() / (2.0 * std::f64::consts::PI * var).sqrt();
+                    }
+                    row
+                })
+                .collect();
+            let mut w = [1.0 / (MAX + 1) as f64; MAX + 1];
+            let mut ll = f64::NEG_INFINITY;
+            for _ in 0..400 {
+                let mut acc = [0.0; MAX + 1];
+                let mut l = 0.0;
+                for (row, &(_, n)) in dens.iter().zip(&obs) {
+                    let p: f64 = row.iter().zip(&w).map(|(a, b)| a * b).sum();
+                    if p <= 0.0 {
+                        continue;
+                    }
+                    l += n * p.ln();
+                    for m in 0..=MAX {
+                        acc[m] += n * row[m] * w[m] / p;
+                    }
+                }
+                for m in 0..=MAX {
+                    w[m] = acc[m] / total;
+                }
+                let done = (l - ll).abs() < 1e-9 * l.abs();
+                ll = l;
+                if done {
+                    break;
+                }
+            }
+            // per k-mer, so ranges of different counts compare
+            let score = ll / total;
+            if best.as_ref().is_none_or(|b| score > b.0) {
+                best = Some((score, d, w));
+            }
+        }
+    }
+    let (_, d, w) = best?;
+    let top = w[1..].iter().copied().fold(0.0, f64::max);
+    let copies = (1..=MAX).filter(|&m| w[m] >= PLOIDY_WEIGHT * top).max()? as u32;
+    Some(Copies { copies, copy: d, weights: (1..=MAX).map(|m| (m as u32, w[m])).collect() })
 }
 
 /// A histogram's k-mer instances (count x k-mers) in all, and those above its
@@ -786,32 +971,49 @@ pub const SOLID_SHARE: f64 = 0.5;
 /// k-mers raise that ratio a little (to 1.15 in the pilot's genomes).
 pub const SIZE_RATIO: f64 = 2.0;
 
+/// Furthest a whole multiple of a histogram's depth of one copy may lie from
+/// its k-mer instances above the error valley over the nuclear assembly's
+/// length (as a ratio either way), to stand for the depth over all copies
+/// where no peak does: a polyploid's, whose higher copies' peaks are too low
+/// to see. Tighter than [`SIZE_RATIO`], as the multiples are many: with
+/// them, the instances over the length may be 1.6 to 10 times one copy's.
+pub const MULTIPLE_RATIO: f64 = 1.25;
+
 /// The depth over all copies from a histogram ([`depth_of`]) and its peaks,
 /// or why it gives none: fewer than [`SOLID_SHARE`] of its k-mer instances
 /// lie above the error valley, it has no peak, or, with the nuclear
 /// assembly's length `size`, none of the peaks lies within [`SIZE_RATIO`] of
 /// the instances above the valley over it (the depth if within, else the
 /// highest peak that is: its multiple of the depth of one copy, or its top
-/// if on none).
-pub fn histogram_depth(h: &mmkt::Histogram, size: Option<u64>) -> std::result::Result<(f64, Vec<(u32, f64)>), String> {
+/// if on none), nor a whole multiple of one copy's depth (2 to
+/// [`MAX_MULTIPLE`](mmkt::peaks::MAX_MULTIPLE)) within [`MULTIPLE_RATIO`] of
+/// it (the nearest). Either way the copies are measured again from the
+/// assembly's own k-mers ([`ploidy_of`]).
+pub fn histogram_depth(h: &mmkt::Histogram, size: Option<u64>) -> std::result::Result<Peaks, String> {
     let (all, solid) = instances(h);
     if all <= 0.0 || solid < SOLID_SHARE * all {
         return Err(format!("only {:.0}% of its k-mer instances lie above its error valley, so it has no clear peak", 100.0 * solid / all.max(1.0)));
     }
     let cd = h.copy_depth().ok_or_else(|| "it has no peak".to_string())?;
-    let (d, p) = summary(&cd);
+    let p = summary(&cd);
     let Some(size) = size.filter(|&s| s > 0) else {
-        return Ok((d, p));
+        return Ok(p);
     };
     let expect = solid / size as f64;
     let near = |x: f64| x <= SIZE_RATIO * expect && x * SIZE_RATIO >= expect;
-    if near(d) {
-        return Ok((d, p));
+    if near(p.all) {
+        return Ok(p);
     }
-    let at = cd.peaks.iter().map(|(q, m)| (m.map_or(q.at, |m| cd.depth * m as f64), q.height));
-    match at.filter(|x| near(x.0)).max_by(|a, b| a.1.total_cmp(&b.1)) {
-        Some((x, _)) => Ok((x, p)),
-        None => Err(format!("its peaks ({}) lie more than {SIZE_RATIO}-fold from its k-mers over the assembly's length ({expect:.1})", p.iter().map(|q| q.0.to_string()).collect::<Vec<_>>().join(", "))),
+    // a peak on a multiple keeps the depth of one copy; one on none stands alone
+    let at = cd.peaks.iter().map(|(q, m)| (m.map_or((q.at, q.at, 1), |m| (cd.depth * m as f64, cd.depth, m)), q.height));
+    if let Some(((x, copy, copies), _)) = at.filter(|x| near(x.0.0)).max_by(|a, b| a.1.total_cmp(&b.1)) {
+        return Ok(Peaks { all: x, copy, copies, ..p });
+    }
+    // a polyploid's: the depth over all copies a whole multiple of one copy's
+    let off = |m: u32| (cd.depth * m as f64 / expect).ln().abs();
+    match (2..=mmkt::peaks::MAX_MULTIPLE).min_by(|&a, &b| off(a).total_cmp(&off(b))).filter(|&m| off(m) <= MULTIPLE_RATIO.ln()) {
+        Some(m) => Ok(Peaks { all: cd.depth * m as f64, copy: cd.depth, copies: m, ..p }),
+        None => Err(format!("its peaks ({}) lie more than {SIZE_RATIO}-fold from its k-mers over the assembly's length ({expect:.1})", p.peaks.iter().map(|q| q.0.to_string()).collect::<Vec<_>>().join(", "))),
     }
 }
 
@@ -851,27 +1053,47 @@ pub(crate) fn median(v: &mut [f64]) -> Option<f64> {
     Some(if n % 2 == 1 { v[n / 2] } else { (v[n / 2 - 1] + v[n / 2]) / 2.0 })
 }
 
-/// What a junction's counts say (see [`Call`]). `depth` is the nucleus's over
-/// both haplotypes for a nuclear junction, the organelle's for an organelle's;
-/// `copies` the crossing k-mers' in the junction's compartment, and
-/// `elsewhere` the count their copies in other compartments should give, of
-/// the crossing k-mers and of the flank's.
-pub fn call(nuclear: bool, cross: f64, flank: Option<f64>, copies: f64, elsewhere: [f64; 2], missing_most: bool, depth: f64) -> Call {
+/// The haplotypes of `ploidy` that a count `x` (over that of all of them)
+/// puts a k-mer on, at least one; `None` between two numbers, from 0.3 to 0.5
+/// of the way from M copies to M + 1 (in a diploid, 0.65 to 0.75 of both).
+pub fn haplotypes_of(x: f64, ploidy: u32) -> Option<u32> {
+    let p = ploidy.max(1) as f64;
+    for m in (1..ploidy).rev() {
+        let m = m as f64;
+        if x >= (m + 0.5) / p {
+            return Some(m as u32 + 1);
+        }
+        if x > (m + 0.3) / p {
+            return None;
+        }
+    }
+    Some(1)
+}
+
+/// What a junction's counts say (see [`Call`]), and on how many of the
+/// `ploidy` haplotypes for [`Call::All`], [`Call::SomeInsert`] and
+/// [`Call::SomeRegion`]. `depth` is the nucleus's over all its copies for a
+/// nuclear junction, the organelle's for an organelle's; `copies` the
+/// crossing k-mers' in the junction's compartment, and `elsewhere` the count
+/// their copies in other compartments should give, of the crossing k-mers and
+/// of the flank's.
+#[allow(clippy::too_many_arguments)]
+pub fn call(nuclear: bool, cross: f64, flank: Option<f64>, copies: f64, elsewhere: [f64; 2], missing_most: bool, depth: f64, ploidy: u32) -> (Call, Option<u32>) {
     if missing_most || cross <= 0.0 {
-        return Call::Unsupported;
+        return (Call::Unsupported, None);
     }
     if cross >= mmkt::MAX_COUNT as f64 {
         // as many as a table counts (a satellite's): too many to say fewer
-        return Call::Repeated;
+        return (Call::Repeated, None);
     }
     let d = depth.max(1e-9);
     let own = copies.round().max(1.0) * d;
     let all = cross >= 0.75 * (own + elsewhere[0]);
     if (nuclear && copies >= 1.5) || elsewhere[0] > 2.0 * own {
-        return if all { Call::Repeated } else { Call::ExcessCopies };
+        return (if all { Call::Repeated } else { Call::ExcessCopies }, None);
     }
     if copies >= 1.5 && all {
-        return Call::Repeated;
+        return (Call::Repeated, None);
     }
     // an organelle's copies in its assembly need not be copies in each
     // molecule (a sub-circle, an arrangement across a repeat, another contig
@@ -883,34 +1105,42 @@ pub fn call(nuclear: bool, cross: f64, flank: Option<f64>, copies: f64, elsewher
     if !nuclear {
         // against the flank where it is the organelle's depth, else the depth
         let denom = flank.filter(|&f| (0.5..=2.0).contains(&(f / d))).unwrap_or(d);
-        return if r > 1.5 && cross / denom > 1.5 {
+        let c = if r > 1.5 && cross / denom > 1.5 {
             Call::Repeated
         } else if cross / denom >= 0.75 {
             Call::AllCopies
         } else {
             Call::SomeCopies
         };
+        return (c, None);
     }
-    if r < 0.25 {
-        return Call::Low;
+    let ploidy = ploidy.max(1);
+    let p = ploidy as f64;
+    // under half of one haplotype's depth
+    if r < 0.5 / p {
+        return (Call::Low, None);
     }
     if r > 1.5 {
-        return Call::Repeated;
+        return (Call::Repeated, None);
     }
     let f = flank.unwrap_or(d) / d;
-    if (0.25..=0.65).contains(&f) && flank.is_some_and(|fl| cross / fl >= 0.75) {
-        return Call::OneRegion;
+    // the whole region on some haplotypes (at least half of one's depth), the
+    // insert on each of them: as deep as the flank (in a diploid, a flank at
+    // 0.25-0.65 of the depth, the crossing k-mers at 0.75 of it or more)
+    if let Some(fl) = flank.filter(|_| f >= 0.5 / p)
+        && let Some(n) = haplotypes_of(f, ploidy).filter(|&n| n < ploidy)
+        && cross / fl >= 0.75f64.max((n as f64 - 0.5) / n as f64)
+    {
+        return (Call::SomeRegion, Some(n));
     }
-    // against the flank where it is single-copy on both haplotypes: the same
-    // reads cover both, so the ratio is far steadier than against the depth
-    let denom = if (0.75..=1.5).contains(&f) { flank.unwrap_or(d) } else { d };
-    let x = cross / denom;
-    if x >= 0.75 {
-        Call::Both
-    } else if x <= 0.65 {
-        Call::OneInsert
-    } else {
-        Call::Unclear
+    // against the flank where it is on all the haplotypes: the same reads
+    // cover it, so the ratio is far steadier than against the depth (in a
+    // diploid, a flank at 0.75-1.5 of the depth)
+    let denom = if f >= (p - 0.5) / p && f <= 1.5 { flank.unwrap_or(d) } else { d };
+    match haplotypes_of(cross / denom, ploidy) {
+        Some(m) if m >= ploidy => (Call::All, Some(ploidy)),
+        Some(m) => (Call::SomeInsert, Some(m)),
+        None => (Call::Unclear, None),
     }
 }
 
@@ -1047,11 +1277,18 @@ pub fn profiles(
 ) -> Result<(usize, Depth, Vec<Profile>)> {
     let (threads, pool) = pool(threads)?;
     let (table, hist, k) = open(reads)?;
+    // without an assembly the copies are the histogram's
     let depth = if let Some(d) = reads.depth {
-        Depth { both: d, from: "given", peaks: Vec::new() }
+        let (ploidy, ploidy_from) = reads.ploidy.map_or((2, "assumed"), |p| (p, "given"));
+        Depth { all: d, ploidy, ploidy_from, from: "given", peaks: Vec::new(), copies: Vec::new() }
     } else if let Some(h) = &hist {
-        let (both, p) = histogram_depth(h, None).map_err(|why| Error::Invalid(format!("the reads' k-mer histogram gives no depth: {why}; give the depth")))?;
-        Depth { both, from: "histogram", peaks: p }
+        let p = histogram_depth(h, None).map_err(|why| Error::Invalid(format!("the reads' k-mer histogram gives no depth: {why}; give the depth")))?;
+        let (ploidy, ploidy_from) = match reads.ploidy {
+            Some(n) => (n, "given"),
+            None if p.copies >= 2 => (p.copies, "histogram"),
+            None => (2, "assumed"),
+        };
+        Depth { all: p.all, ploidy, ploidy_from, from: "histogram", peaks: p.peaks, copies: Vec::new() }
     } else {
         return Err(Error::Invalid("without a nuclear assembly the nuclear depth comes from the table's histogram: give a table with its .hist, or the depth".into()));
     };
@@ -1110,9 +1347,10 @@ pub fn gather_with(comps: &Compartments, matches: &[Match], events: &[Event], re
         eprintln!("mmom: the reads' k-mer histogram gives no depth: {why}; the depth comes from the assembly's single-copy k-mers");
     }
 
-    // the depth samples: nuclear k-mers spread evenly (for the depth without a
-    // histogram's, kept where single-copy in the assembly), and each organelle's
-    let need_sample = reads.depth.is_none() && !matches!(from_hist, Some(Ok(_)));
+    // the depth samples: nuclear k-mers spread evenly (kept where single-copy
+    // in the assembly: for the genome's copies of a place, and for the depth
+    // without a histogram's), and each organelle's
+    let need_sample = reads.depth.is_none();
     let mut nuclear_sample: Vec<u128> = Vec::new();
     if need_sample {
         let g = &comps.nuclear().genome;
@@ -1148,9 +1386,20 @@ pub fn gather_with(comps: &Compartments, matches: &[Match], events: &[Event], re
         }
     }
 
+    // without a histogram's depth, the variants of some sampled k-mers, for
+    // the depth of one copy, by sampled k-mer
+    let with_variants = need_sample && !matches!(from_hist, Some(Ok(_)));
+    let variant_keys: Vec<(usize, u128)> = if with_variants {
+        nuclear_sample.iter().enumerate().step_by(VARIANT_EVERY).flat_map(|(i, &x)| variants(x, k).map(move |y| (i, y))).collect()
+    } else {
+        Vec::new()
+    };
+
     // every k-mer to count in the reads, and those to count in the assembly
     let mut keys: Vec<u128> = Vec::new();
     let mut asm_keys: Vec<u128> = nuclear_sample.clone();
+    asm_keys.extend(variant_keys.iter().map(|v| v.1));
+    keys.extend(variant_keys.iter().map(|v| v.1));
     for s in &sites {
         for i in 0..s.bases.len().saturating_sub(k - 1) {
             if let Some(x) = canonical_at(&s.bases, i, k) {
@@ -1181,22 +1430,61 @@ pub fn gather_with(comps: &Compartments, matches: &[Match], events: &[Event], re
     let count_of = |x: u128| keys.binary_search(&x).ok().map(|i| counts[i] as u32);
     let copies_of = |x: u128| asm_keys.binary_search(&x).ok().map(|i| &copies[i * nc..(i + 1) * nc]);
 
-    // the depths
-    let depth = if let Some(d) = reads.depth {
-        Depth { both: d, from: "given", peaks: Vec::new() }
-    } else if let Some(Ok((both, p))) = from_hist {
-        Depth { both, from: "histogram", peaks: p }
-    } else {
-        let mut by: HashMap<u32, i64> = HashMap::new();
-        for &x in &nuclear_sample {
-            if copies_of(x).is_some_and(|v| v.iter().sum::<u32>() == 1) {
-                let c = count_of(x).unwrap_or(0);
-                *by.entry(c).or_default() += 1;
-            }
+    // the depths: over all the copies of a place, from the histogram, else
+    // the sample; and the copies, from the sample's peaks on the multiples of
+    // one copy's depth
+    let mut by: HashMap<u32, i64> = HashMap::new();
+    for &x in &nuclear_sample {
+        if copies_of(x).is_some_and(|v| v.iter().sum::<u32>() == 1) {
+            let c = count_of(x).unwrap_or(0);
+            *by.entry(c).or_default() += 1;
         }
-        let (both, p) = depth_of(&histogram_of(k, by)).ok_or_else(|| Error::Invalid("the sampled nuclear k-mers' counts have no peak: give the depth".into()))?;
-        // where the histogram had a say and was set aside, the table says so
-        Depth { both, from: if from_hist.is_some() { "sample, histogram unclear" } else { "sample" }, peaks: p }
+    }
+    let depth = if let Some(d) = reads.depth {
+        let (ploidy, ploidy_from) = reads.ploidy.map_or((2, "assumed"), |p| (p, "given"));
+        Depth { all: d, ploidy, ploidy_from, from: "given", peaks: Vec::new(), copies: Vec::new() }
+    } else {
+        let (p, from) = match from_hist {
+            Some(Ok(p)) => (p, "histogram"),
+            // where the histogram had a say and was set aside, the table says so
+            _ => (
+                depth_of(&histogram_of(k, by.iter().map(|(&c, &n)| (c, n)))).ok_or_else(|| Error::Invalid("the sampled nuclear k-mers' counts have no peak: give the depth".into()))?,
+                if from_hist.is_some() { "sample, histogram unclear" } else { "sample" },
+            ),
+        };
+        // the depth of one copy: the histogram's, else from the sampled k-mers
+        // with variants and those of their variants absent from the assembly
+        let single = |x: u128| copies_of(x).is_some_and(|v| v.iter().sum::<u32>() == 1);
+        let copy = if with_variants {
+            let mut vby: HashMap<u32, i64> = HashMap::new();
+            for &x in nuclear_sample.iter().step_by(VARIANT_EVERY).filter(|&&x| single(x)) {
+                *vby.entry(count_of(x).unwrap_or(0)).or_default() += 1;
+            }
+            for &(i, y) in &variant_keys {
+                let c = count_of(y).unwrap_or(0);
+                if c > 0 && single(nuclear_sample[i]) && copies_of(y).is_some_and(|v| v.iter().all(|&n| n == 0)) {
+                    *vby.entry(c).or_default() += 1;
+                }
+            }
+            depth_of(&histogram_of(k, vby)).map_or(p.copy, |q| q.copy)
+        } else {
+            p.copy
+        };
+        let fit = ploidy_of(by.iter().map(|(&c, &n)| (c, n)), copy);
+        // the depth of all the copies as the histogram has it, unless the
+        // assembly's k-mers lie on another number of copies; the ploidy
+        // measured where they lie on two or more
+        let all = match &fit {
+            Some(f) if f.copies != p.copies => f.copy * f.copies as f64,
+            _ => p.all,
+        };
+        let (ploidy, ploidy_from) = match (reads.ploidy, &fit) {
+            (Some(n), _) => (n, "given"),
+            (None, Some(f)) if f.copies >= 2 => (f.copies, "measured"),
+            _ => (2, "assumed"),
+        };
+        let copies = fit.map_or_else(Vec::new, |f| f.weights.into_iter().filter(|x| x.1 >= 0.005).collect());
+        Depth { all, ploidy, ploidy_from, from, peaks: p.peaks, copies }
     };
     let organelle_depth: Vec<Option<f64>> = organelle_sample
         .iter()
@@ -1211,7 +1499,7 @@ pub fn gather_with(comps: &Compartments, matches: &[Match], events: &[Event], re
         .collect();
 
     // each compartment's depth, for what copies there give
-    let depth_in: Vec<f64> = (0..nc).map(|c| if comps.list[c].is_nuclear() { depth.both } else { organelle_depth[c].unwrap_or(0.0) }).collect();
+    let depth_in: Vec<f64> = (0..nc).map(|c| if comps.list[c].is_nuclear() { depth.all } else { organelle_depth[c].unwrap_or(0.0) }).collect();
     // a k-mer's copies in compartment `c`, and the count its copies elsewhere should give
     let here_and_elsewhere = |x: u128, c: usize| -> (f64, f64) {
         let v = copies_of(x).expect("counted in the assembly");
@@ -1228,7 +1516,7 @@ pub fn gather_with(comps: &Compartments, matches: &[Match], events: &[Event], re
             let crossing: Vec<usize> = (s.b + 1 - k..s.b).filter(|&i| prof.get(i).copied().flatten().is_some()).collect();
             let j = &mut s.j;
             j.crossing = crossing.len();
-            j.depth = if s.nuclear { depth.both } else { organelle_depth[j.comp].unwrap_or(0.0) };
+            j.depth = if s.nuclear { depth.all } else { organelle_depth[j.comp].unwrap_or(0.0) };
             if crossing.len() * 2 < k - 1 {
                 j.call = Call::NoJoin;
                 return;
@@ -1253,15 +1541,30 @@ pub fn gather_with(comps: &Compartments, matches: &[Match], events: &[Event], re
             // three pilot genomes); a quarter catches a false one with the
             // breakpoint placed up to 22 bases off it
             let missing_most = j.missing * 4 >= j.crossing;
-            j.call = call(s.nuclear, j.cross.unwrap_or(0.0), j.flank, j.copies.unwrap_or(1.0), [j.elsewhere.unwrap_or(0.0), flank_away], missing_most, j.depth);
+            (j.call, j.haplotypes) =
+                call(s.nuclear, j.cross.unwrap_or(0.0), j.flank, j.copies.unwrap_or(1.0), [j.elsewhere.unwrap_or(0.0), flank_away], missing_most, j.depth, depth.ploidy);
         })
     });
     let junctions: Vec<Junction> = sites.into_iter().map(|s| s.j).collect();
     let mut by_event: Vec<Vec<(bool, Call)>> = vec![Vec::new(); events.len()];
+    let mut haps_of: Vec<Vec<Option<u32>>> = vec![Vec::new(); events.len()];
     for j in &junctions {
-        by_event[j.event].push((comps.list[j.comp].is_nuclear(), j.call));
+        let nuclear = comps.list[j.comp].is_nuclear();
+        by_event[j.event].push((nuclear, j.call));
+        if nuclear && j.call != Call::NoJoin {
+            haps_of[j.event].push(j.haplotypes);
+        }
     }
-    let support = by_event.iter().map(|v| Support::of(v)).collect();
+    let support: Vec<Support> = by_event.iter().map(|v| Support::of(v)).collect();
+    // on all or some haplotypes, with every nuclear junction on as many
+    let haplotypes = support
+        .iter()
+        .zip(&haps_of)
+        .map(|(s, h)| {
+            let first = h.first().copied().flatten()?;
+            (matches!(s, Support::AllHaplotypes | Support::SomeHaplotypes) && h.iter().all(|&m| m == Some(first))).then_some(first)
+        })
+        .collect();
     let profiles = windows
         .iter()
         .map(|w| {
@@ -1277,7 +1580,7 @@ pub fn gather_with(comps: &Compartments, matches: &[Match], events: &[Event], re
             p
         })
         .collect();
-    let ev = Evidence { reads: reads.clone(), k, depth, organelle_depth, junctions, support, seconds: t0.elapsed().as_secs_f64() };
+    let ev = Evidence { reads: reads.clone(), k, depth, organelle_depth, junctions, support, haplotypes, seconds: t0.elapsed().as_secs_f64() };
     Ok((ev, profiles))
 }
 
@@ -1334,12 +1637,12 @@ mod tests {
 
     #[test]
     fn depth_from_peaks_as_in_the_pilot_genomes() {
-        let depth = |h: &mmkt::Histogram| depth_of(h).map(|x| x.0);
+        let depth = |h: &mmkt::Histogram| depth_of(h).map(|x| x.all);
         // inbred Arabidopsis: one peak, at 78
         assert!(about(depth(&hist(&[78.0], &[1e6])), 78.0));
         // carrot, 1.5% heterozygous: 26 the highest, 52 about half as high: both haplotypes at 52
         let h = hist(&[26.0, 52.0], &[1e6, 5.3e5]);
-        let p = depth_of(&h).unwrap().1;
+        let p = depth_of(&h).unwrap().peaks;
         assert_eq!(p.iter().map(|x| x.0).collect::<Vec<_>>(), [26, 52], "{p:?}");
         assert!(about(depth(&h), 52.0), "{:?}", depth(&h));
         // Rhinanthus: 36 the highest, a small duplication peak at 70: 36
@@ -1350,7 +1653,50 @@ mod tests {
         assert!(about(depth(&hist(&[20.0, 40.0, 60.0, 80.0], &[3e5, 3e5, 3e5, 1e6])), 80.0));
         // the errors alone: no peak
         assert_eq!(depth(&hist(&[], &[])), None);
+        // one copy's depth and its multiple come too
+        let p = depth_of(&hist(&[26.0, 52.0], &[1e6, 5.3e5])).unwrap();
+        assert!(about(Some(p.copy), 26.0) && p.copies == 2, "{p:?}");
+        assert_eq!(depth_of(&hist(&[78.0], &[1e6])).unwrap().copies, 1);
     }
+
+    /// Read counts of single-copy assembly k-mers: Poisson-like bumps of `n`
+    /// k-mers at `means`.
+    fn sample(means: &[f64], n: &[f64]) -> Vec<(u32, i64)> {
+        (1..400u32)
+            .map(|c| {
+                let x = c as f64;
+                let y: f64 = means.iter().zip(n).map(|(&m, &h)| h / (2.0 * std::f64::consts::PI * m).sqrt() * (-(x - m).powi(2) / (2.0 * m)).exp()).sum();
+                (c, y.round() as i64)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_copies_of_a_place_come_from_the_assemblys_own_k_mers() {
+        let copies = |means: &[f64], n: &[f64], copy: f64| ploidy_of(sample(means, n), copy).map(|f| f.copies);
+        // a heterozygous diploid (carrot): 41% of them at one copy, 52% at two
+        assert_eq!(copies(&[26.0, 52.0], &[41_000.0, 52_000.0], 25.8), Some(2));
+        // an inbred line, or an allopolyploid's subgenome: one bump, so the copies can't be told
+        // (the caller assumes two)
+        assert_eq!(copies(&[78.0], &[150_000.0], 78.4), Some(1));
+        assert_eq!(copies(&[26.0, 52.0], &[97_000.0, 2_000.0], 25.9), Some(1));
+        // an autotetraploid: the assembled haplotype's k-mers on one to all four copies
+        assert_eq!(copies(&[15.0, 30.0, 45.0, 60.0], &[15_000.0, 12_000.0, 15_000.0, 60_000.0], 15.0), Some(4));
+        // a very heterozygous one (birch, nettle): broad bumps that overlap, much at one copy
+        assert_eq!(copies(&[25.0, 50.0, 75.0, 100.0], &[31_000.0, 20_000.0, 20_000.0, 19_000.0], 25.4), Some(4));
+        // a diploid with collapsed duplications at four copies, few of its own k-mers
+        assert_eq!(copies(&[20.0, 40.0, 80.0], &[30_000.0, 60_000.0, 1_500.0], 20.0), Some(2));
+        // a hexaploid
+        assert_eq!(copies(&[10.0, 20.0, 30.0, 60.0], &[8_000.0, 6_000.0, 5_000.0, 50_000.0], 10.0), Some(6));
+        // one copy's depth a little off: fitted
+        let f = ploidy_of(sample(&[26.0, 52.0], &[41_000.0, 52_000.0]), 25.0).unwrap();
+        assert!((f.copy - 26.0).abs() < 0.6 && f.copies == 2, "{f:?}");
+        // no depth of one copy, or no k-mers
+        assert_eq!(ploidy_of(sample(&[26.0], &[1e4]), 0.0), None);
+        assert_eq!(ploidy_of(Vec::new(), 26.0), None);
+    }
+
+
 
     /// The assembly length at which a histogram's k-mers above its error
     /// valley give `depth`.
@@ -1363,8 +1709,8 @@ mod tests {
         // the pilot genomes as before, with and without their assembly's length
         for (means, heights, d) in [(&[78.0][..], &[1e6][..], 78.0), (&[26.0, 52.0], &[1e6, 5.3e5], 52.0), (&[16.0, 31.0, 62.0], &[1e6, 9.5e5, 8.6e4], 31.0)] {
             let h = hist(means, heights);
-            assert!(about(histogram_depth(&h, None).ok().map(|x| x.0), d));
-            assert!(about(histogram_depth(&h, Some(size_for(&h, 1.15 * d))).ok().map(|x| x.0), d));
+            assert!(about(histogram_depth(&h, None).ok().map(|x| x.all), d));
+            assert!(about(histogram_depth(&h, Some(size_for(&h, 1.15 * d))).ok().map(|x| x.all), d));
         }
         // a fern read at about 6-fold (Vandenboschia): the counts fall from 1
         // as errors and single-copy k-mers merge, and the first rise is a
@@ -1387,12 +1733,19 @@ mod tests {
         // two peaks, the highest a quarter of the other's count and on no
         // multiple of it: the assembly's length picks the one its k-mers give
         let h = hist(&[19.0, 72.0], &[1e6, 7e5]);
-        assert!(about(depth_of(&h).map(|x| x.0), 19.0));
-        assert!(about(histogram_depth(&h, Some(size_for(&h, 75.0))).ok().map(|x| x.0), 72.0));
-        assert!(about(histogram_depth(&h, Some(size_for(&h, 25.0))).ok().map(|x| x.0), 19.0));
+        assert!(about(depth_of(&h).map(|x| x.all), 19.0));
+        assert!(about(histogram_depth(&h, Some(size_for(&h, 75.0))).ok().map(|x| x.all), 72.0));
+        assert!(about(histogram_depth(&h, Some(size_for(&h, 25.0))).ok().map(|x| x.all), 19.0));
         // no peak near what the k-mers over the assembly give
         let why = histogram_depth(&h, Some(size_for(&h, 300.0))).unwrap_err();
         assert!(why.contains("19, 72"), "{why}");
+        // an autopolyploid's: one copy's peak, the others too low to see; the k-mers over the
+        // assembly (one haplotype of four) give four times it
+        let h = hist(&[16.5], &[1e6]);
+        let p = histogram_depth(&h, Some(size_for(&h, 66.0))).unwrap();
+        assert!(about(Some(p.all), 66.0) && p.copies == 4 && about(Some(p.copy), 16.5), "{p:?}");
+        // but not where no multiple comes near (more than 10 times one copy's: 8 x 1.25)
+        assert!(histogram_depth(&h, Some(size_for(&h, 16.5 * 11.0))).is_err());
     }
 
     #[test]
@@ -1451,55 +1804,103 @@ mod tests {
     #[test]
     fn calls_follow_the_counts() {
         let d = 40.0;
-        assert_eq!(call(true, 0.0, Some(40.0), 1.0, [0.0, 0.0], true, d), Call::Unsupported);
-        assert_eq!(call(true, 3.0, Some(40.0), 1.0, [0.0, 0.0], true, d), Call::Unsupported);
-        assert_eq!(call(true, 39.0, Some(41.0), 1.0, [0.0, 0.0], false, d), Call::Both);
+        assert_eq!(call(true, 0.0, Some(40.0), 1.0, [0.0, 0.0], true, d, 2).0, Call::Unsupported);
+        assert_eq!(call(true, 3.0, Some(40.0), 1.0, [0.0, 0.0], true, d, 2).0, Call::Unsupported);
+        assert_eq!(call(true, 39.0, Some(41.0), 1.0, [0.0, 0.0], false, d, 2).0, Call::All);
         // the flank deeper than average here: against the flank
-        assert_eq!(call(true, 28.0, Some(56.0), 1.0, [0.0, 0.0], false, d), Call::OneInsert);
-        assert_eq!(call(true, 21.0, Some(40.0), 1.0, [0.0, 0.0], false, d), Call::OneInsert);
-        assert_eq!(call(true, 20.0, Some(19.0), 1.0, [0.0, 0.0], false, d), Call::OneRegion);
-        assert_eq!(call(true, 28.0, Some(40.0), 1.0, [0.0, 0.0], false, d), Call::Unclear);
-        assert_eq!(call(true, 6.0, Some(40.0), 1.0, [0.0, 0.0], false, d), Call::Low);
-        assert_eq!(call(true, 120.0, Some(40.0), 1.0, [0.0, 0.0], false, d), Call::Repeated);
+        assert_eq!(call(true, 28.0, Some(56.0), 1.0, [0.0, 0.0], false, d, 2).0, Call::SomeInsert);
+        assert_eq!(call(true, 21.0, Some(40.0), 1.0, [0.0, 0.0], false, d, 2).0, Call::SomeInsert);
+        assert_eq!(call(true, 20.0, Some(19.0), 1.0, [0.0, 0.0], false, d, 2).0, Call::SomeRegion);
+        assert_eq!(call(true, 28.0, Some(40.0), 1.0, [0.0, 0.0], false, d, 2).0, Call::Unclear);
+        assert_eq!(call(true, 6.0, Some(40.0), 1.0, [0.0, 0.0], false, d, 2).0, Call::Low);
+        assert_eq!(call(true, 120.0, Some(40.0), 1.0, [0.0, 0.0], false, d, 2).0, Call::Repeated);
         // a satellite's: a table's counts stop at 32,767
-        assert_eq!(call(true, 32767.0, Some(40.0), 1000.0, [0.0, 0.0], false, d), Call::Repeated);
+        assert_eq!(call(true, 32767.0, Some(40.0), 1000.0, [0.0, 0.0], false, d, 2).0, Call::Repeated);
         // two copies in the assembly: twice the depth in the reads, or not (Rhinanthus's pair: 1.4 times)
-        assert_eq!(call(true, 80.0, Some(40.0), 2.0, [0.0, 0.0], false, d), Call::Repeated);
-        assert_eq!(call(true, 57.0, Some(40.0), 2.0, [0.0, 0.0], false, d), Call::ExcessCopies);
+        assert_eq!(call(true, 80.0, Some(40.0), 2.0, [0.0, 0.0], false, d, 2).0, Call::Repeated);
+        assert_eq!(call(true, 57.0, Some(40.0), 2.0, [0.0, 0.0], false, d, 2).0, Call::ExcessCopies);
         // an organelle at 3,000: a join in every copy, or at nuclear depth in a few
-        assert_eq!(call(false, 2900.0, Some(3100.0), 1.0, [0.0, 0.0], false, 3000.0), Call::AllCopies);
-        assert_eq!(call(false, 40.0, Some(3000.0), 1.0, [0.0, 0.0], false, 3000.0), Call::SomeCopies);
-        assert_eq!(call(false, 0.0, Some(3000.0), 1.0, [0.0, 0.0], true, 3000.0), Call::Unsupported);
+        assert_eq!(call(false, 2900.0, Some(3100.0), 1.0, [0.0, 0.0], false, 3000.0, 2).0, Call::AllCopies);
+        assert_eq!(call(false, 40.0, Some(3000.0), 1.0, [0.0, 0.0], false, 3000.0, 2).0, Call::SomeCopies);
+        assert_eq!(call(false, 0.0, Some(3000.0), 1.0, [0.0, 0.0], true, 3000.0, 2).0, Call::Unsupported);
         // a plastid's join (at 231) inside a NUPT (60 more, crossing k-mers and flank alike)
-        assert_eq!(call(false, 276.0, Some(282.5), 1.0, [0.0, 0.0], false, 231.0), Call::AllCopies);
+        assert_eq!(call(false, 276.0, Some(282.5), 1.0, [0.0, 0.0], false, 231.0, 2).0, Call::AllCopies);
         // two copies in an organelle's assembly: the plastid's inverted repeat, twice as deep, or
         // carrot's two mitochondrial circles holding the same DNA, as deep as the rest
-        assert_eq!(call(false, 6000.0, Some(6100.0), 2.0, [0.0, 0.0], false, 3016.0), Call::Repeated);
-        assert_eq!(call(false, 1210.0, Some(1215.0), 2.0, [0.0, 0.0], false, 1096.0), Call::AllCopies);
-        assert_eq!(call(false, 300.0, Some(1215.0), 2.0, [0.0, 0.0], false, 1096.0), Call::SomeCopies);
-        assert_eq!(call(false, 276.0, Some(282.5), 1.0, [60.0, 60.0], false, 231.0), Call::AllCopies);
+        assert_eq!(call(false, 6000.0, Some(6100.0), 2.0, [0.0, 0.0], false, 3016.0, 2).0, Call::Repeated);
+        assert_eq!(call(false, 1210.0, Some(1215.0), 2.0, [0.0, 0.0], false, 1096.0, 2).0, Call::AllCopies);
+        assert_eq!(call(false, 300.0, Some(1215.0), 2.0, [0.0, 0.0], false, 1096.0, 2).0, Call::SomeCopies);
+        assert_eq!(call(false, 276.0, Some(282.5), 1.0, [60.0, 60.0], false, 231.0, 2).0, Call::AllCopies);
         // in the organelle at nuclear depth, the rest the NUPT's
-        assert_eq!(call(false, 100.0, Some(290.0), 1.0, [60.0, 60.0], false, 231.0), Call::SomeCopies);
+        assert_eq!(call(false, 100.0, Some(290.0), 1.0, [60.0, 60.0], false, 231.0, 2).0, Call::SomeCopies);
         // a nuclear join in a NUMT whose crossing k-mers are also in a mitogenome at 3,000
-        assert_eq!(call(true, 3030.0, Some(40.0), 1.0, [3000.0, 0.0], false, d), Call::Repeated);
-        assert_eq!(call(true, 1500.0, Some(40.0), 1.0, [3000.0, 0.0], false, d), Call::ExcessCopies);
+        assert_eq!(call(true, 3030.0, Some(40.0), 1.0, [3000.0, 0.0], false, d, 2).0, Call::Repeated);
+        assert_eq!(call(true, 1500.0, Some(40.0), 1.0, [3000.0, 0.0], false, d, 2).0, Call::ExcessCopies);
         // a nuclear join with a copy in a low-copy organelle (20): what is left is the nucleus's
-        assert_eq!(call(true, 58.0, Some(40.0), 1.0, [20.0, 0.0], false, d), Call::Both);
-        assert_eq!(call(true, 40.0, Some(40.0), 1.0, [20.0, 0.0], false, d), Call::OneInsert);
+        assert_eq!(call(true, 58.0, Some(40.0), 1.0, [20.0, 0.0], false, d, 2).0, Call::All);
+        assert_eq!(call(true, 40.0, Some(40.0), 1.0, [20.0, 0.0], false, d, 2).0, Call::SomeInsert);
+    }
+
+    #[test]
+    fn haplotypes_are_counted_between_halfway_points() {
+        // a diploid: both at 0.75 of the flank or more, one at 0.65 or less, unclear between
+        assert_eq!(haplotypes_of(1.0, 2), Some(2));
+        assert_eq!(haplotypes_of(0.75, 2), Some(2));
+        assert_eq!(haplotypes_of(0.7, 2), None);
+        assert_eq!(haplotypes_of(0.65, 2), Some(1));
+        assert_eq!(haplotypes_of(0.1, 2), Some(1));
+        // a tetraploid: a quarter for each haplotype
+        assert_eq!(haplotypes_of(0.25, 4), Some(1));
+        assert_eq!(haplotypes_of(0.5, 4), Some(2));
+        assert_eq!(haplotypes_of(0.74, 4), Some(3));
+        assert_eq!(haplotypes_of(0.85, 4), None);
+        assert_eq!(haplotypes_of(1.02, 4), Some(4));
+        // a hexaploid, and one copy only
+        assert_eq!(haplotypes_of(2.0 / 6.0, 6), Some(2));
+        assert_eq!(haplotypes_of(5.0 / 6.0, 6), Some(5));
+        assert_eq!(haplotypes_of(0.4, 1), Some(1));
+    }
+
+    #[test]
+    fn calls_count_a_polyploids_haplotypes() {
+        // a tetraploid at 80 over its four copies, 20 each
+        let d = 80.0;
+        let c = |cross: f64, flank: f64| call(true, cross, Some(flank), 1.0, [0.0, 0.0], false, d, 4);
+        assert_eq!(c(81.0, 79.0), (Call::All, Some(4)));
+        assert_eq!(c(61.0, 80.0), (Call::SomeInsert, Some(3)));
+        assert_eq!(c(41.0, 82.0), (Call::SomeInsert, Some(2)));
+        // one copy of four: a diploid's reading would call this low
+        assert_eq!(c(19.0, 78.0), (Call::SomeInsert, Some(1)));
+        assert_eq!(call(true, 19.0, Some(78.0), 1.0, [0.0, 0.0], false, d, 2), (Call::Low, None));
+        assert_eq!(c(7.0, 80.0), (Call::Low, None));
+        assert_eq!(c(68.0, 80.0), (Call::Unclear, None));
+        // the region on two of four, the insert on both of them
+        assert_eq!(c(39.0, 41.0), (Call::SomeRegion, Some(2)));
+        // the region on three, the insert on two of them: two of the four
+        assert_eq!(c(40.0, 60.0), (Call::SomeInsert, Some(2)));
+        // more than one and a half times the depth of all
+        assert_eq!(c(125.0, 80.0), (Call::Repeated, None));
+        // a hexaploid at 60
+        assert_eq!(call(true, 30.0, Some(61.0), 1.0, [0.0, 0.0], false, 60.0, 6), (Call::SomeInsert, Some(3)));
+        assert_eq!(call(true, 60.0, Some(61.0), 1.0, [0.0, 0.0], false, 60.0, 6), (Call::All, Some(6)));
+        // in a diploid the haplotypes come with the call too
+        assert_eq!(call(true, 39.0, Some(41.0), 1.0, [0.0, 0.0], false, 40.0, 2), (Call::All, Some(2)));
+        assert_eq!(call(true, 20.0, Some(19.0), 1.0, [0.0, 0.0], false, 40.0, 2), (Call::SomeRegion, Some(1)));
+        assert_eq!(call(false, 2900.0, Some(3100.0), 1.0, [0.0, 0.0], false, 3000.0, 2), (Call::AllCopies, None));
     }
 
     #[test]
     fn an_events_junctions_together() {
         use Call::*;
-        assert_eq!(Support::of(&[(true, Both), (true, Both), (false, AllCopies)]), Support::BothHaplotypes);
-        assert_eq!(Support::of(&[(true, OneInsert), (true, OneRegion)]), Support::OneHaplotype);
-        assert_eq!(Support::of(&[(true, OneInsert), (true, Both)]), Support::Mixed);
-        assert_eq!(Support::of(&[(true, Both), (true, Unsupported)]), Support::Unsupported);
-        assert_eq!(Support::of(&[(true, Both), (true, NoJoin)]), Support::BothHaplotypes);
+        assert_eq!(Support::of(&[(true, All), (true, All), (false, AllCopies)]), Support::AllHaplotypes);
+        assert_eq!(Support::of(&[(true, SomeInsert), (true, SomeRegion)]), Support::SomeHaplotypes);
+        assert_eq!(Support::of(&[(true, SomeInsert), (true, All)]), Support::Mixed);
+        assert_eq!(Support::of(&[(true, All), (true, Unsupported)]), Support::Unsupported);
+        assert_eq!(Support::of(&[(true, All), (true, NoJoin)]), Support::AllHaplotypes);
         assert_eq!(Support::of(&[(true, NoJoin)]), Support::Untested);
         assert_eq!(Support::of(&[(false, AllCopies), (false, Repeated)]), Support::AllCopies);
-        assert_eq!(Support::of(&[(true, Both), (false, SomeCopies)]), Support::SomeCopies);
-        assert_eq!(Support::of(&[(true, ExcessCopies), (true, Both)]), Support::ExcessCopies);
+        assert_eq!(Support::of(&[(true, All), (false, SomeCopies)]), Support::SomeCopies);
+        assert_eq!(Support::of(&[(true, ExcessCopies), (true, All)]), Support::ExcessCopies);
     }
 
     #[test]

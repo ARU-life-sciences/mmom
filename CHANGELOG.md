@@ -1,5 +1,39 @@
 # Changelog
 
+## Unreleased
+
+Polyploid genomes. The read evidence counted two haplotypes; it now counts as many as the genome
+has, measured from the reads, and output names change with it (so 0.2.0).
+
+- The genome's copies of each place (its ploidy, or two for an allopolyploid assembled by
+  subgenome) are measured from the read counts of k-mers single-copy in the nuclear assembly:
+  the assembled haplotype's k-mers are read once from each copy that holds them, so their counts
+  lie on one to all of the copies times one copy's depth, and are fitted as such. This tells an
+  autotetraploid from a diploid with duplications, which the reads' histogram alone can't. A
+  genome whose k-mers lie on one copy (an inbred line) is taken as diploid. `--ploidy N` gives it.
+- In a scan, a histogram showing only one copy's peak (a polyploid's) gives the depth over all
+  copies as the whole multiple of it that the k-mers over the assembly give, instead of being set
+  aside for the sampled k-mers.
+- Without a histogram (`--reads`), the depth of one copy also comes from the variants of one in 50
+  sampled k-mers (those one substitution away, absent from the assembly), as the histogram's
+  heterozygous peak would give it. Counting from reads takes about 15% longer (Arabidopsis's
+  10.3 GB BAM: 139 s against 119-123 s on 4 threads).
+- Calls and support are by haplotypes: `both` is now `all_haplotypes`, `one_insert` and
+  `one_region` are `some_insert` and `some_region`; support `both_haplotypes` and `one_haplotype`
+  are `all_haplotypes` and `some_haplotypes`. `junctions.tsv` gains `haplotypes` (as `2/4`) after
+  `call`. `reads.tsv`'s `depth_both` is `depth_all`, and it gains `ploidy`, `ploidy_from`, `copies`
+  (the fit's weight on each number of copies) and `haplotypes` (events by haplotypes).
+- The graph's and the chains' low depth is half of one copy's depth (it was a quarter of the depth
+  over all copies, the same in a diploid).
+- Measured: a planted tetraploid's four copies are found with nothing given and 15 of its 16
+  transfers get the right haplotypes (`tests/reads.rs`); on 20 ToL genomes (`bench/reads/ploidy.*`),
+  downy birch, nettle and St John's wort come out at four copies, eight at two, eight inbred or
+  selfing at one (taken as two) and cuckooflower at three. On diploids every depth, call, support,
+  graph verdict and scan is as in 0.1.0 but for the names.
+- `mmom simulate --ploidy N` reads the nucleus from N haplotypes; `--some-haplotypes` (was
+  `--one-haplotype`, still accepted) puts a share of the transfers on 1 to N-1 of them, and
+  `truth.tsv`'s `reads` column says how many (`2/4`; `all` in an organelle; `none`).
+
 ## 0.1.0 (Trapella)
 
 The first release: DNA shared between the nucleus, the mitochondrion and the plastid of one

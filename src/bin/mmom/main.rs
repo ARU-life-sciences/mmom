@@ -167,10 +167,16 @@ struct ReadArgs {
     /// With --reads: the k-mer length [default: 31]
     #[arg(long, value_name = "K")]
     reads_k: Option<usize>,
-    /// The nuclear depth over both haplotypes (read k-mer count of single-copy sequence) [default:
-    /// from the table's histogram, else from sampled single-copy k-mers]
+    /// The nuclear depth over all the genome's copies (read k-mer count of sequence single-copy in
+    /// the assembly; both haplotypes of a diploid) [default: from the table's histogram, else from
+    /// sampled single-copy k-mers]
     #[arg(long, value_name = "COUNT")]
     depth: Option<f64>,
+    /// The genome's copies of each place in the assembly, 1 to 8: 2 in a diploid, 4 in an
+    /// autotetraploid, 2 in an allotetraploid assembled by subgenome [default: measured from the
+    /// reads' k-mers where they show it, else 2]
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=8))]
+    ploidy: Option<u32>,
 }
 
 impl ReadArgs {
@@ -182,6 +188,7 @@ impl ReadArgs {
         };
         r.k = self.reads_k.unwrap_or(31);
         r.depth = self.depth;
+        r.ploidy = self.ploidy;
         Some(r)
     }
 }
@@ -314,11 +321,14 @@ struct SimulateArgs {
     /// With --split-identity: substitutions per site made in the relative
     #[arg(long, default_value_t = 0.03)]
     relative_divergence: f64,
-    /// Also make reads (reads.fa) at this nuclear depth over both haplotypes: HiFi-like, from the
-    /// nucleus's two haplotypes and the organelles, some transfers on one haplotype only and some
-    /// in no read (truth.tsv's reads column says which)
+    /// Also make reads (reads.fa) at this nuclear depth over all the haplotypes: HiFi-like, from
+    /// the nucleus's haplotypes and the organelles, some transfers on some haplotypes only and
+    /// some in no read (truth.tsv's reads column says which)
     #[arg(long, value_name = "DEPTH")]
     reads: Option<f64>,
+    /// With --reads: the nucleus's haplotypes (copies of each chromosome), 1 to 8
+    #[arg(long, default_value_t = 2)]
+    ploidy: u32,
     /// With --reads: an organelle's depth, in nuclear depths
     #[arg(long, default_value_t = 10.0)]
     organelle_depth: f64,
@@ -328,12 +338,14 @@ struct SimulateArgs {
     /// With --reads: substitutions per base made in the reads
     #[arg(long, default_value_t = 0.001)]
     read_errors: f64,
-    /// With --reads: substitutions per base between the nucleus's two haplotypes
+    /// With --reads: substitutions per base between the nucleus's first haplotype (the
+    /// assembly's) and each other
     #[arg(long, default_value_t = 0.002)]
     het: f64,
-    /// With --reads: the share of transfers into the nucleus on one haplotype only
-    #[arg(long, default_value_t = 0.25)]
-    one_haplotype: f64,
+    /// With --reads: the share of transfers into the nucleus on some haplotypes only (the first
+    /// and, drawn evenly, as many more as leave at least one without it; one of two in a diploid)
+    #[arg(long, default_value_t = 0.25, alias = "one-haplotype")]
+    some_haplotypes: f64,
     /// With --reads: the share of transfers in no read (the assembly has them, no molecule does)
     #[arg(long, default_value_t = 0.1)]
     unread: f64,
@@ -678,10 +690,11 @@ fn graph(a: &GraphArgs) -> mmom::Result<()> {
     eprintln!("mmom: {} ({:.1} s)", describe_graph(&name, &g), t.elapsed().as_secs_f64());
     let t = Instant::now();
     let (k, depth, profiles) = mmom::reads::profiles(&r, &genomes, &|k| g.windows(k), a.threads)?;
-    let assessed = g.assess(&profiles, k, depth.both, nuclear, pt);
+    let assessed = g.assess(&profiles, k, depth.all, depth.ploidy, nuclear, pt);
     eprintln!(
-        "mmom: reads (k {k}, nuclear depth {:.0} from the {}): side paths: {} ({:.1} s)",
-        depth.both,
+        "mmom: reads (k {k}, nuclear depth {:.0} over {} copies, from the {}): side paths: {} ({:.1} s)",
+        depth.all,
+        depth.ploidy,
         depth.from,
         describe_sidepaths(&assessed),
         t.elapsed().as_secs_f64()
@@ -731,10 +744,12 @@ fn describe_reads(ev: &mmom::reads::Evidence) -> String {
         .map(|(k, n)| format!("{n} {}", k.name()))
         .collect();
     format!(
-        "reads ({source}, k {}): depth {:.0} over both haplotypes ({}); {} junctions: {}; events: {} ({:.1} s)",
+        "reads ({source}, k {}): depth {:.0} over {} haplotypes ({}; ploidy {}); {} junctions: {}; events: {} ({:.1} s)",
         ev.k,
-        ev.depth.both,
+        ev.depth.all,
+        ev.depth.ploidy,
         ev.depth.from,
+        ev.depth.ploidy_from,
         ev.junctions.len(),
         calls.join(", "),
         support.join(", "),
@@ -914,8 +929,11 @@ fn reads(a: &ReadsArgs) -> mmom::Result<()> {
     if let Some(d) = r.depth {
         add.push(format!("--depth={d}"));
     }
+    if let Some(p) = r.ploidy {
+        add.push(format!("--ploidy={p}"));
+    }
     let keep = |o: &str, _: &std::path::Path| -> mmom::Result<bool> {
-        Ok(!["--kmers=", "--reads=", "--reads-k=", "--depth="].iter().any(|p| o.starts_with(p)))
+        Ok(!["--kmers=", "--reads=", "--reads-k=", "--depth=", "--ploidy="].iter().any(|p| o.starts_with(p)))
     };
     rerun(&a.run, a.out.as_ref(), a.threads, a.no_provenance, &keep, &add)
 }
@@ -1001,12 +1019,13 @@ fn simulate(a: &SimulateArgs) -> mmom::Result<()> {
         Some(depth) => {
             let mut rp = mmom::simulate::ReadPlan::default();
             rp.depth = depth;
+            rp.ploidy = a.ploidy;
             rp.organelle = a.organelle_depth;
             let (lo, hi) = range(&a.read_length, "--read-length")?;
             rp.length = (lo.round() as u64, hi.round() as u64);
             rp.errors = a.read_errors;
             rp.het = a.het;
-            rp.one = a.one_haplotype;
+            rp.some = a.some_haplotypes;
             rp.unread = a.unread;
             rp.isoform = a.isoform_depth;
             let t = Instant::now();
@@ -1017,13 +1036,16 @@ fn simulate(a: &SimulateArgs) -> mmom::Result<()> {
                 Ok(())
             })?;
             let (n, bases) = made.get();
-            let count = |z: mmom::simulate::Zygosity| haps.zygosity.iter().filter(|&&x| x == z).count();
+            let mut by: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+            for z in &haps.zygosity {
+                *by.entry(z.name(haps.ploidy)).or_default() += 1;
+            }
+            let by: Vec<String> = by.iter().map(|(z, n)| format!("{z} {n}")).collect();
             eprintln!(
-                "mmom: wrote {n} reads ({:.1} Mb) to reads.fa; transfers on both haplotypes {}, on one {}, in no read {} ({:.1} s)",
+                "mmom: wrote {n} reads ({:.1} Mb) to reads.fa from {} nuclear haplotypes; transfers in the reads: {} ({:.1} s)",
                 bases as f64 / 1e6,
-                count(mmom::simulate::Zygosity::Both),
-                count(mmom::simulate::Zygosity::One),
-                count(mmom::simulate::Zygosity::None),
+                haps.ploidy,
+                by.join(", "),
                 t.elapsed().as_secs_f64()
             );
             Some(haps)
@@ -1034,7 +1056,7 @@ fn simulate(a: &SimulateArgs) -> mmom::Result<()> {
         if prov.wanted(None) {
             prov.write_table(w)?;
         }
-        mmom::simulate::write_truth_reads(w, &comps, &sim, haps.as_ref().map(|h| &h.zygosity[..]))
+        mmom::simulate::write_truth_reads(w, &comps, &sim, haps.as_ref())
     })?;
     let mut counts = std::collections::BTreeMap::new();
     for p in &sim.planted {

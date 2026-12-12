@@ -286,7 +286,7 @@ pub fn evidence(
     let (ev, profiles) = reads::gather_with(comps, matches, events, r, threads, &windows)?;
     let (cp, mut rest) = profiles.split_at(n_chain);
     if let Some(c) = chains {
-        chain::assess(comps, c, cp, k, ev.depth.both);
+        chain::assess(comps, c, cp, k, ev.depth.all, ev.depth.ploidy);
     }
     let nuclear = comps.list.iter().position(|c| c.is_nuclear());
     let plastid = comps.find("plastid");
@@ -294,7 +294,7 @@ pub fn evidence(
     for (g, n) in graphs.iter().zip(sizes) {
         let (p, more) = rest.split_at(n);
         rest = more;
-        sidepaths.push(Some(g.assess(p, k, ev.depth.both, nuclear, plastid)));
+        sidepaths.push(Some(g.assess(p, k, ev.depth.all, ev.depth.ploidy, nuclear, plastid)));
     }
     Ok((ev, sidepaths))
 }

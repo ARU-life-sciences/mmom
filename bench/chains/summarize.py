@@ -118,7 +118,8 @@ def main(manifest, outdir, results):
         depth = float(m["graph_depth"])
         log = (d / "log.txt").read_text()
         g = re.search(r"(\d+) segments \((\d+) on the assembled sequence\), (\d+) links \((\d+) assembled, (\d+) of them with the overlap twice in the assembled sequence; (\d+) isoform; (\d+) open between sequence ends; (\d+) to segments off it\)", log)
-        r = re.search(r"nuclear depth (\d+) from the (\w+)\): side paths: .* \(organelle depth (\d+), nuclear", log)
+        r = re.search(r"nuclear depth (\d+)(?: over \d+ copies)?, from the (\w+)\): side paths: .* \(organelle depth (\d+), nuclear", log) or \
+            re.search(r"nuclear depth (\d+) from the (\w+)\): side paths: .* \(organelle depth (\d+), nuclear", log)
         times = dict(l.split("\t") for l in (d / "time.tsv").read_text().split("\n") if "\t" in l)
         segs = segments(m["gfa"])
         rows = table(d / "sidepaths.tsv")
