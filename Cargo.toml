@@ -10,19 +10,19 @@ readme = "README.md"
 repository = "https://github.com/ARU-life-sciences/mmom"
 keywords = ["organelle", "numt", "genomics", "bioinformatics"]
 categories = ["science", "command-line-utilities"]
-# the scope, pilot and benchmark data stay out of the package
-exclude = ["bench/", "docs/", "data/", "test/", "test2/", "target/"]
+# only the sources go to crates.io (the scope, pilot, benchmarks and gene-set scripts stay out)
+include = ["/src", "/tests", "/build.rs", "/Cargo.toml", "/Cargo.lock", "/README.md", "/LICENSE", "/CHANGELOG.md"]
 
 [dependencies]
-# path dependency until mmat 0.2.1 (on mmft 0.7) is on crates.io
-mmat = { path = "../mmat", version = "0.2", default-features = false }
+# the search (dc-megablast) and each organelle aligned with itself
+mmat = { version = "0.2.1", default-features = false }
 mmft = { version = "0.7", default-features = false, features = ["zstd"] }
 # read k-mer tables (FastK's .ktab and .hist) and counts of chosen k-mers in reads
 mmkt = { version = "0.3", default-features = false }
 # organelle assembly graphs (GFA): isoform joins and side paths
 gfatk = { version = "0.9", default-features = false }
-# path dependency until mmhm is on crates.io: nhmmscan for organelle genes
-mmhm = { path = "../mmhm", default-features = false }
+# nhmmscan for organelle genes
+mmhm = { version = "0.1", default-features = false }
 # mmhm's scans run on a rayon pool of mmom's thread count
 rayon = "1"
 mm-io = "0.1"
@@ -57,3 +57,24 @@ opt-level = 3
 
 [profile.dev.package.mmhm]
 opt-level = 3
+
+# The profile that 'dist' builds release binaries with
+[profile.dist]
+inherits = "release"
+# no debug info in the binaries people download (the release profile keeps
+# line tables for profiling)
+debug = false
+
+# Config for 'dist' (cargo-dist): binaries for GitHub releases, built by
+# .github/workflows/release.yml when a version tag is pushed. After editing,
+# run `dist generate` and check with `dist generate --check` and `dist plan`.
+[workspace.metadata.dist]
+# The preferred dist version to use in CI (Cargo.toml SemVer syntax)
+cargo-dist-version = "0.34.0"
+# CI backends to support
+ci = "github"
+# The installers to generate for each app
+installers = []
+# Target platforms to build apps for (Rust target-triple syntax); not Windows,
+# which mmat (the search) doesn't build for
+targets = ["aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-unknown-linux-gnu"]

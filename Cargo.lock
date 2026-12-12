@@ -396,6 +396,8 @@ dependencies = [
 [[package]]
 name = "mmat"
 version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e8becda5853bc892cd7023843d58f5e121cd6c24be028dfe9dd39d3e478190cc"
 dependencies = [
  "anyhow",
  "libc",
@@ -421,6 +423,8 @@ dependencies = [
 [[package]]
 name = "mmhm"
 version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "991bf8299c4b28e93d80fbe84f38a051e867a642f61e4112603a51f9ad7e52d1"
 dependencies = [
  "memchr",
  "mm-io",

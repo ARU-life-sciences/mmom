@@ -367,11 +367,14 @@ Planted transfers are found at 94 to 96% in two plants (Arabidopsis 380 of 404, 
 and 89% in a mammal (322 of 360), and the gate (95% of planted copies of 300 bp or more at 85% or
 more found) passes in all three.
 
-## Build
+## Install
+
+Binaries for Linux (x86_64) and macOS (Apple silicon and Intel) are on the
+[releases page](https://github.com/ARU-life-sciences/mmom/releases). Or, with Rust 1.91 or later:
 
 ```
-cargo build --release
+cargo install mmom
 ```
 
-Until mmat 0.2.1 and mmhm are on crates.io, they come from `../mmat` and `../mmhm` (path
-dependencies).
+From a clone, `cargo build --release` puts the binary in `target/release/mmom`. The gene sets
+are built separately (`db/README.md`).
