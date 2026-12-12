@@ -98,12 +98,12 @@ for name in names:
     p = pilot.get(SPECIES.get(name, name), {})
     P.append({"genome": name, "source": "mmom", "ends": sum(c.values()), "all_haplotypes": c["all_haplotypes"], "some_insert": c["some_insert"],
               "some_region": c["some_region"], "unclear": c["unclear"], "repeated": c["repeated"],
-              "excess_copies": c["excess_copies"], "low": c["low"], "unsupported": c["unsupported"],
-              "other": sum(v for k, v in c.items() if k not in ("all_haplotypes", "some_insert", "some_region", "unclear", "repeated", "excess_copies", "low", "unsupported"))})
+              "false_duplication": c["false_duplication"], "excess_copies": c["excess_copies"], "low": c["low"], "unsupported": c["unsupported"],
+              "other": sum(v for k, v in c.items() if k not in ("all_haplotypes", "some_insert", "some_region", "unclear", "repeated", "false_duplication", "excess_copies", "low", "unsupported"))})
     if p:
         P.append({"genome": name, "source": "pilot", "ends": p["windows"], "all_haplotypes": p["both_haplotypes"],
                   "some_insert": p["insert_on_one_haplotype"], "some_region": p["region_on_one_haplotype"],
-                  "unclear": p["unclear"], "repeated": p["repeated"], "excess_copies": "-", "low": p["low"],
+                  "unclear": p["unclear"], "repeated": p["repeated"], "false_duplication": "-", "excess_copies": "-", "low": p["low"],
                   "unsupported": p["k-mers_missing"], "other": "-"})
     # the reads without a table
     t2 = os.path.join(o, "tier2")

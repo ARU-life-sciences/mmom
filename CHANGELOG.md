@@ -23,6 +23,12 @@ has, measured from the reads, and output names change with it (so 0.2.0).
   are `all_haplotypes` and `some_haplotypes`. `junctions.tsv` gains `haplotypes` (as `2/4`) after
   `call`. `reads.tsv`'s `depth_both` is `depth_all`, and it gains `ploidy`, `ploidy_from`, `copies`
   (the fit's weight on each number of copies) and `haplotypes` (events by haplotypes).
+- `false_duplication` is split from `excess_copies` (a call and a support): crossing k-mers N times
+  in the nucleus, and the reads under N - 0.5 times one copy's depth. Each of the assembly's copies,
+  were it real, would be on one haplotype at least, so one of them has no reads of its own.
+  `excess_copies` keeps the rest, where a false duplication of a place on several haplotypes and a
+  duplication on some of them look alike. On the 20 genomes 0-3.5% of the nuclear junctions are
+  false duplications; excess copies stay at 13-34% in the heterozygous polyploids.
 - The graph's and the chains' low depth is half of one copy's depth (it was a quarter of the depth
   over all copies, the same in a diploid).
 - Measured: a planted tetraploid's four copies are found with nothing given and 15 of its 16

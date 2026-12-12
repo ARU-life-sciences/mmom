@@ -175,11 +175,18 @@ pub enum Call {
     /// compartment's count and the reads hold them all, or the reads more than
     /// 1.5 times the depth, or as many as a table counts (32,767).
     Repeated,
+    /// A false duplication: crossing k-mers N times in the nucleus, and the
+    /// reads holding under N - 0.5 times one haplotype's depth. Each of the
+    /// assembly's copies, were it real, would be on one haplotype at least
+    /// (the assembled one), so one of them has no reads of its own.
+    FalseDuplication,
     /// More copies in the assembly than in the reads: crossing k-mers N times
     /// in the nucleus (or mostly in another compartment), under 0.75 × what
-    /// they should give in the reads (a possible false duplication, as Merqury
-    /// judges them; a duplication on the assembled haplotype alone looks the
-    /// same). Not for N copies in an organelle, whose assembly may hold one
+    /// they should give in the reads, but (in the nucleus) at least one
+    /// haplotype's depth for each copy: a false duplication of a place on
+    /// several haplotypes, as Merqury judges them, or a duplication on some of
+    /// them, the assembled one among them, which the reads can't tell apart.
+    /// Not for N copies in an organelle, whose assembly may hold one
     /// molecule's isoforms.
     ExcessCopies,
     /// In an organelle, as deep as the organelle: every copy of it has the join.
@@ -207,6 +214,7 @@ impl Call {
             Call::SomeInsert => "some_insert",
             Call::SomeRegion => "some_region",
             Call::Repeated => "repeated",
+            Call::FalseDuplication => "false_duplication",
             Call::ExcessCopies => "excess_copies",
             Call::AllCopies => "all_copies",
             Call::SomeCopies => "some_copies",
@@ -218,11 +226,12 @@ impl Call {
     }
 
     /// Every call, in table order.
-    pub const ALL: [Call; 11] = [
+    pub const ALL: [Call; 12] = [
         Call::All,
         Call::SomeInsert,
         Call::SomeRegion,
         Call::Repeated,
+        Call::FalseDuplication,
         Call::ExcessCopies,
         Call::AllCopies,
         Call::SomeCopies,
@@ -244,6 +253,9 @@ pub enum Support {
     SomeHaplotypes,
     /// Every nuclear junction repeated, as the assembly has it.
     Repeated,
+    /// A junction is a false duplication: an assembly copy with no reads of
+    /// its own.
+    FalseDuplication,
     /// A junction has more copies in the assembly than in the reads.
     ExcessCopies,
     /// Organelle junctions only, each in every copy of the organelle.
@@ -268,6 +280,7 @@ impl Support {
             Support::AllHaplotypes => "all_haplotypes",
             Support::SomeHaplotypes => "some_haplotypes",
             Support::Repeated => "repeated",
+            Support::FalseDuplication => "false_duplication",
             Support::ExcessCopies => "excess_copies",
             Support::AllCopies => "all_copies",
             Support::SomeCopies => "some_copies",
@@ -279,10 +292,11 @@ impl Support {
     }
 
     /// Every value, in table order.
-    pub const ALL: [Support; 10] = [
+    pub const ALL: [Support; 11] = [
         Support::AllHaplotypes,
         Support::SomeHaplotypes,
         Support::Repeated,
+        Support::FalseDuplication,
         Support::ExcessCopies,
         Support::AllCopies,
         Support::SomeCopies,
@@ -294,7 +308,8 @@ impl Support {
 
     /// What the calls of one event's junctions say together, as (nuclear
     /// junction?, call). Any unsupported junction makes the event
-    /// unsupported, then any with excess copies; an organelle junction in
+    /// unsupported, then any false duplication, then any with excess copies;
+    /// an organelle junction in
     /// some copies only marks the event so; otherwise the nuclear junctions
     /// give the haplotypes (all alike, or mixed), and with none the
     /// organelle's.
@@ -306,6 +321,9 @@ impl Support {
         }
         if any(Call::Unsupported) {
             return Support::Unsupported;
+        }
+        if any(Call::FalseDuplication) {
+            return Support::FalseDuplication;
         }
         if any(Call::ExcessCopies) {
             return Support::ExcessCopies;
@@ -1090,7 +1108,17 @@ pub fn call(nuclear: bool, cross: f64, flank: Option<f64>, copies: f64, elsewher
     let own = copies.round().max(1.0) * d;
     let all = cross >= 0.75 * (own + elsewhere[0]);
     if (nuclear && copies >= 1.5) || elsewhere[0] > 2.0 * own {
-        return (if all { Call::Repeated } else { Call::ExcessCopies }, None);
+        if all {
+            return (Call::Repeated, None);
+        }
+        // each of the nucleus's copies, were it real, would be on a haplotype
+        // at least (the assembled one): short of half of one haplotype's
+        // depth of that, a copy has no reads of its own
+        let one = d / ploidy.max(1) as f64;
+        if nuclear && copies >= 1.5 && cross - elsewhere[0] < (copies.round() - 0.5) * one {
+            return (Call::FalseDuplication, None);
+        }
+        return (Call::ExcessCopies, None);
     }
     if copies >= 1.5 && all {
         return (Call::Repeated, None);
@@ -1819,6 +1847,24 @@ mod tests {
         // two copies in the assembly: twice the depth in the reads, or not (Rhinanthus's pair: 1.4 times)
         assert_eq!(call(true, 80.0, Some(40.0), 2.0, [0.0, 0.0], false, d, 2).0, Call::Repeated);
         assert_eq!(call(true, 57.0, Some(40.0), 2.0, [0.0, 0.0], false, d, 2).0, Call::ExcessCopies);
+        // ... as deep as one copy over both haplotypes: each copy on one of them, or a place
+        // on both falsely duplicated
+        assert_eq!(call(true, 40.0, Some(40.0), 2.0, [0.0, 0.0], false, d, 2).0, Call::ExcessCopies);
+        assert_eq!(call(true, 30.0, Some(40.0), 2.0, [0.0, 0.0], false, d, 2).0, Call::ExcessCopies);
+        // ... under one and a half haplotypes' depth: a copy without reads of its own
+        assert_eq!(call(true, 29.0, Some(40.0), 2.0, [0.0, 0.0], false, d, 2).0, Call::FalseDuplication);
+        assert_eq!(call(true, 20.0, Some(20.0), 2.0, [0.0, 0.0], false, d, 2).0, Call::FalseDuplication);
+        assert_eq!(call(true, 45.0, Some(40.0), 3.0, [0.0, 0.0], false, d, 2).0, Call::FalseDuplication);
+        assert_eq!(call(true, 50.0, Some(40.0), 3.0, [0.0, 0.0], false, d, 2).0, Call::ExcessCopies);
+        // a tetraploid at 80 (20 a haplotype): two copies, on all four (160), on the assembled
+        // haplotype and one more of them (100), or as one copy on all four (80); one and a
+        // half haplotypes' depth (30) is the least two real copies give
+        assert_eq!(call(true, 160.0, Some(80.0), 2.0, [0.0, 0.0], false, 80.0, 4).0, Call::Repeated);
+        assert_eq!(call(true, 100.0, Some(80.0), 2.0, [0.0, 0.0], false, 80.0, 4).0, Call::ExcessCopies);
+        assert_eq!(call(true, 80.0, Some(80.0), 2.0, [0.0, 0.0], false, 80.0, 4).0, Call::ExcessCopies);
+        assert_eq!(call(true, 29.0, Some(80.0), 2.0, [0.0, 0.0], false, 80.0, 4).0, Call::FalseDuplication);
+        // what another compartment's copy gives is not the nucleus's
+        assert_eq!(call(true, 50.0, Some(40.0), 2.0, [25.0, 0.0], false, d, 2).0, Call::FalseDuplication);
         // an organelle at 3,000: a join in every copy, or at nuclear depth in a few
         assert_eq!(call(false, 2900.0, Some(3100.0), 1.0, [0.0, 0.0], false, 3000.0, 2).0, Call::AllCopies);
         assert_eq!(call(false, 40.0, Some(3000.0), 1.0, [0.0, 0.0], false, 3000.0, 2).0, Call::SomeCopies);
@@ -1901,6 +1947,8 @@ mod tests {
         assert_eq!(Support::of(&[(false, AllCopies), (false, Repeated)]), Support::AllCopies);
         assert_eq!(Support::of(&[(true, All), (false, SomeCopies)]), Support::SomeCopies);
         assert_eq!(Support::of(&[(true, ExcessCopies), (true, All)]), Support::ExcessCopies);
+        assert_eq!(Support::of(&[(true, ExcessCopies), (true, FalseDuplication)]), Support::FalseDuplication);
+        assert_eq!(Support::of(&[(true, FalseDuplication), (true, Unsupported)]), Support::Unsupported);
     }
 
     #[test]

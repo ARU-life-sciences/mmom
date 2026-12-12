@@ -225,8 +225,12 @@ Each end gets a call (`junctions.tsv`), with the haplotypes it is on (`haplotype
 insert on some of the haplotypes, one of a diploid's two), `some_region` (flank and crossing
 k-mers alike at a share: the whole region on some), `repeated` (the crossing k-mers N times in the
 nucleus and the reads as often, above 1.5 times the depth, or at a table's cap of 32,767),
-`excess_copies` (N times in the nucleus, fewer in the reads: a possible false duplication, as
-Merqury judges them, though a duplication on the assembled haplotype alone looks the same),
+`false_duplication` (N times in the nucleus, and the reads under N - 0.5 times one copy's depth:
+each of the assembly's copies, were it real, would be on one haplotype at least, so one of them
+has no reads of its own), `excess_copies` (N times in the nucleus, fewer in the reads but one
+copy's depth or more for each: a false duplication of a place on several haplotypes, as Merqury
+judges them, or a duplication on some of them, the assembled one among them, which the reads can't
+tell apart),
 `all_copies` or `some_copies` in an organelle, `unclear` (near halfway between two numbers of
 haplotypes), `low` (below half of one copy's depth), `unsupported` (a quarter or more of the crossing k-mers absent from the reads; a real join misses
 none) or `no_join` (a sequence end or a run of N). A copy of the crossing k-mers in another
@@ -234,7 +238,7 @@ compartment adds that compartment's depth to what the reads should hold (`elsewh
 join inside a NUPT is in the nucleus's reads too), and the call is made on what is left. An
 organelle's copies in its own assembly are not taken as copies in each molecule (carrot's two
 mitochondrial circles share their DNA at one times the depth). An event's ends together give its `support`: `unsupported` if any end is,
-then `excess_copies`, `some_copies`, `low`; else `all_haplotypes`, `some_haplotypes` or `repeated`
+then `false_duplication`, `excess_copies`, `some_copies`, `low`; else `all_haplotypes`, `some_haplotypes` or `repeated`
 when its nuclear ends agree (with the haplotypes in `reads.tsv`), `all_copies` for organelle ends alone, and `mixed` otherwise. The
 reads say whether a join is real and on how many haplotypes, not which way the DNA went, so the
 support is kept apart from the direction and its grade.

@@ -406,7 +406,11 @@ A junction is then called `all_haplotypes` (the crossing k-mers as deep as the f
 (a share as deep, half in a diploid), `some_region` (flank and crossing k-mers both at a share of
 the depth), each with the haplotypes it is on (`3/4`), `repeated` (the
 crossing k-mers _N_ times in the nucleus and the reads as often, or over 1.5 times the depth),
-`excess_copies` (_N_ times in the nucleus, fewer in the reads: a possible false duplication),
+`false_duplication` (_N_ times in the nucleus, and the reads under _N_ − 0.5 times one copy's depth:
+a real copy would be on one haplotype at least, so one has no reads of its own), `excess_copies`
+(_N_ times in the nucleus, fewer in the reads but one copy's depth or more for each: a false
+duplication of a place on several haplotypes, or a duplication on some of them, which the reads
+can't tell apart),
 `all_copies` or `some_copies` in an organelle, `unclear`, `low`, or `unsupported` (a quarter or more
 of the crossing k-mers absent from the reads). The real data changed three things from the scope's
 first sketch. A copy in another compartment adds that compartment's depth to what the reads

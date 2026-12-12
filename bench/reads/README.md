@@ -7,7 +7,7 @@ sycamore and mute swan), each scanned with its ToL HiFi k31 FastK table.
 |---|---|
 | `run.sh NAME ASM KTAB DB BIN OUTDIR` | scans the assembly, then adds the read evidence with `mmom reads` (both timed); plants 10 transfers of each kind into the assembly (`mmom simulate`, no reads) and scans that with the real table, as a negative control |
 | `ploidy.sh MANIFEST INDEX BIN OUTDIR` | `mmom scan --kmers` on one genome of `ploidy.tsv` (20 ToL genomes, 2x to 6x by GoaT), for the copies mmom measures |
-| `ploidy.py MANIFEST OUTDIR RESULTS` | `ploidy.tsv`: per genome GoaT's 2n and ploidy, the depth, the copies measured and the fit's weights, unclear and excess-copies shares, events by haplotypes |
+| `ploidy.py MANIFEST OUTDIR RESULTS` | `ploidy.tsv`: per genome GoaT's 2n and ploidy, the depth, the copies measured and the fit's weights, unclear, false-duplication and excess-copies shares, events by haplotypes |
 | `score.py OUT_ROOT RESULTS NAME...` | `genomes.tsv` (depth, calls, support, times), `pilot.tsv` (the ends of the 40 largest nuclear-hosted events beside the pilot's calls on its 40 largest loci), `negctl.tsv` (planted transfers and joins: how many are unsupported, and unsupported junctions away from every planted copy) |
 
 Run as (single-core jobs start at once in `normal`):
@@ -24,7 +24,9 @@ it takes its primary assembly, `tol -f ddAraThal4`.
 ## Results (2026-12-12)
 
 Rerun with the polyploid build (copies measured, calls by haplotypes): the depths, calls, support
-and negative control are those of 2026-12-11 but for the calls' names.
+and negative control are those of 2026-12-11 but for the calls' names. False duplications were
+then split from excess copies by `mmom reads` with the new build on the same scans (20 genomes and
+5 negative controls): no other cell of any output changed.
 
 `results/genomes.tsv` has each genome's depth, calls and times; `results/pilot.tsv` the ends of
 the largest nuclear events beside the pilot's; `results/negctl.tsv` the negative control;
@@ -97,6 +99,11 @@ fourth is a tenth. Across the diploids, the most weight past two copies is 0.06 
 St John's wort's and cuckooflower's histograms show one copy's peak only; their depth over all
 copies is the multiple of it that the k-mers over the assembly give (66.3 and 66.9). In the
 tetraploids 5-7% of the nuclear junctions are unclear, against 0-6% in the rest. Excess copies
-(the crossing k-mers twice in the assembly and fewer in the reads) are 14-23% in nettle, St John's
-wort and cuckooflower, 35% in dog rose and 10% in willow, against 0-6% elsewhere: in a
-heterozygous polyploid, a duplication on some haplotypes only falls short of twice every copy.
+(the crossing k-mers N times in the assembly and fewer in the reads) are 13-22% of the nuclear
+junctions in nettle, St John's wort and cuckooflower, 34% in dog rose and 6.5% in willow, against
+0-6% elsewhere. Few are clear false duplications, with the reads under N - 0.5 times one copy's
+depth (0.7-0.8% in those three, 1.6% in dog rose, 3.5% in willow, 0-0.5% elsewhere). In the rest
+the reads hold one copy's depth or more for each of the assembly's copies, so each could be real
+on the assembled haplotype: in a heterozygous polyploid a duplication on some haplotypes falls
+short of N times every copy, as a false duplication of a place on several does, and the reads
+can't tell the two apart.
