@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- `mmom simulate --site-changes N`: each insertion also deletes 1 to N host bases at its site or
+  duplicates the 1 to N bases before it, or neither; haplotypes without the copy have the site as it
+  was, and `truth.tsv` gains a `site` column.
+- `mmom simulate --recombining N`: pairs of exact repeats in the mitochondrion, with reads of the
+  recombinant arrangements at a share of the organelle's depth (`--recombinant`), their side pieces
+  in `mito.gfa`, and `repeats.tsv`. Without either option, simulate's output is byte-identical to
+  0.2.0's (checked on five runs: default, reads, tetraploid, isoform chains, relative).
+- `bench/spans/`: read lengths of 38 ToL genomes and how many reads would cross each tested
+  stretch and graph side piece, the measurements behind the spanning-read tier.
+
 ## 0.2.0 (Brizochloa)
 
 Polyploid genomes. The read evidence counted two haplotypes; it now counts as many as the genome

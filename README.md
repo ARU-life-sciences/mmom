@@ -379,6 +379,17 @@ mitochondrion's graph with that isoform's links (`mito.gfa`, for `scan --graph`)
 `--reads` reads of each isoform's join at a share of the organelle's depth (`--isoform-depth`,
 0.25).
 
+Two options plant truth for reads that cross a whole site. `--site-changes 20` makes each
+insertion change its site, drawn evenly: nothing, a deletion of 1-20 host bases where the copy goes
+in, or a duplication of the 1-20 bases before it after the copy. The haplotypes without the copy
+have the site as it was, and `truth.tsv` gains a `site` column (`-`, `deletion:N`,
+`duplication:N`). `--recombining 5` plants five pairs of exact repeats in the mitochondrion
+(`--repeat-length 100-1500`). With `--reads`, the reads hold each pair's two recombinant
+arrangements at a share of the organelle's depth (`--recombinant 0.02-0.15`, drawn per pair).
+`mito.gfa` gives each its side piece, 500 bp either side of the repeat, at that share of the
+graph's depth: a low piece with no k-mer of its own. `repeats.tsv` has each pair's copies, its
+share, and the share of reads across a copy that are recombinant, share / (1 + share).
+
 `--split-identity 95` also makes a relative's genome (`relative.fa`): transfers at or below 95%
 identity are planted before the split (`--before`, the share of each kind, 0.5), so in both genomes,
 and the rest after it, in `genome.fa` only. The relative loses a share of the earlier copies

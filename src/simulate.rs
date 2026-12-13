@@ -20,7 +20,21 @@
 //! transposon fragments.
 //!
 //! A copy differs from its source by substitutions and indels of 1-3 bases, at
-//! a planned identity; the truth table counts both.
+//! a planned identity; the truth table counts both. With
+//! [`Plan::site_changes`], an insertion also changes its site ([`Site`]): a
+//! deletion of host bases where the copy goes in, or a target-site
+//! duplication after it. Every sequence without the copy (a haplotype in
+//! whose reads it isn't, the relative) has the site as it was, as reads
+//! across a real insertion site would show.
+//!
+//! ## Recombining repeats
+//!
+//! With [`Plan::recombining`], pairs of exact repeats go into the
+//! mitochondrion last, clear of every planted stretch ([`Repeat`]). The reads
+//! hold the recombinant arrangements at a share of the organelle's depth, and
+//! [`write_graph`] gives each its side piece at that share of the graph's
+//! depth, which no k-mer tells from the assembled arrangement and only reads
+//! across the repeat can measure. [`write_repeats`] writes their truth.
 //!
 //! ## Isoform chains
 //!
@@ -167,6 +181,18 @@ pub struct Plan {
     pub seed: u64,
     /// Also make a relative's genome, split from this one's lineage.
     pub split: Option<Split>,
+    /// Each insertion also changes its site, drawn evenly: nothing, a
+    /// deletion of 1 to this many bases there, or a duplication of the 1 to
+    /// this many bases before it after the copy ([`Site`]). 0 (the default):
+    /// clean insertions, no draws.
+    pub site_changes: u64,
+    /// Pairs of recombining repeats to plant in the mitochondrion ([`Repeat`]).
+    pub recombining: usize,
+    /// Their lengths, drawn evenly on a log scale.
+    pub repeat_length: (u64, u64),
+    /// Their recombinant molecules' depth, as a share of the organelle's,
+    /// drawn evenly per pair.
+    pub recombinant: (f64, f64),
 }
 
 /// A relative's genome to make (see the module notes).
@@ -213,6 +239,10 @@ impl Default for Plan {
             spacing: 3000,
             seed: 1,
             split: None,
+            site_changes: 0,
+            recombining: 0,
+            repeat_length: (100, 1500),
+            recombinant: (0.02, 0.15),
         }
     }
 }
@@ -234,6 +264,49 @@ impl Stretch {
     fn len(&self) -> u64 {
         self.end - self.start
     }
+}
+
+/// What an insertion did to its site besides adding the copy. The haplotypes
+/// without the copy (and a relative that never had it, or lost it) have the
+/// site as it was.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Site {
+    /// The copy went in between two bases.
+    Clean,
+    /// These bases of the site were deleted where the copy went in.
+    Deletion(Vec<u8>),
+    /// The bases before the copy, this many, stand again after it (a
+    /// target-site duplication).
+    Duplication(u64),
+}
+
+impl Site {
+    /// The name in `truth.tsv`'s `site` column: `-`, `deletion:N` or `duplication:N`.
+    pub fn name(&self) -> String {
+        match self {
+            Site::Clean => "-".into(),
+            Site::Deletion(b) => format!("deletion:{}", b.len()),
+            Site::Duplication(n) => format!("duplication:{n}"),
+        }
+    }
+}
+
+/// A pair of recombining repeats in the mitochondrion: a stretch (`first`)
+/// copied exactly, same strand, elsewhere (`second`). With X before the
+/// first and Y after it, Z before the second and W after it, molecules of
+/// the assembled arrangement hold X-R-Y and Z-R-W; recombinant ones, read at
+/// `share` of the organelle's depth, X-R-W and Z-R-Y. Every k-mer of a
+/// recombinant join is in the assembled arrangement, so k-mers can't tell
+/// them apart; a read across the repeat can.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct Repeat {
+    /// The source copy.
+    pub first: Stretch,
+    /// The copy made of it.
+    pub second: Stretch,
+    /// The recombinant molecules' depth, as a share of the organelle's.
+    pub share: f64,
 }
 
 /// One planted transfer.
@@ -262,6 +335,8 @@ pub struct Planted {
     pub when: When,
     /// The relative lost the copy.
     pub lost: bool,
+    /// What the insertion did to its site.
+    pub site: Site,
 }
 
 /// The edited assembly and what was planted in it.
@@ -279,6 +354,10 @@ pub struct Simulated {
     /// Kinds planted fewer times than asked (no room left, or for a NUMT+MTPT
     /// too few MTPTs), with the number planted.
     pub short: Vec<(Kind, usize)>,
+    /// The plan's [`Plan::site_changes`] (truth.tsv gains a `site` column when above 0).
+    pub site_changes: u64,
+    /// The recombining repeats planted in the mitochondrion.
+    pub repeats: Vec<Repeat>,
 }
 
 /// Plants transfers in the assembly by `plan`.
@@ -293,6 +372,23 @@ pub fn simulate(comps: &Compartments, plan: &Plan) -> Result<Simulated> {
     }
     if !(0.0..=1.0).contains(&plan.indels) {
         return Err(Error::Invalid(format!("indel share {}: need 0 to 1", plan.indels)));
+    }
+    if plan.site_changes > 0 && (plan.site_changes > 1000 || plan.site_changes >= plan.spacing) {
+        return Err(Error::Invalid(format!("site changes of up to {}: need at most 1,000 and under the spacing", plan.site_changes)));
+    }
+    let mt = comps.find("mito");
+    if plan.recombining > 0 {
+        let (rl, rh) = plan.repeat_length;
+        let (sl, sh) = plan.recombinant;
+        if mt.is_none() {
+            return Err(Error::Invalid("recombining repeats need a mitochondrion".into()));
+        }
+        if rl < 50 || rl > rh || rh > 20_000 {
+            return Err(Error::Invalid(format!("repeat lengths {rl}-{rh}: need 50 <= min <= max <= 20,000")));
+        }
+        if !(sl > 0.0 && sl <= sh && sh <= 1.0) {
+            return Err(Error::Invalid(format!("recombinant shares {sl}-{sh}: need 0 < min <= max <= 1")));
+        }
     }
     if let Some(sp) = plan.split {
         if !(a < sp.identity && sp.identity < b) {
@@ -351,7 +447,44 @@ pub fn simulate(comps: &Compartments, plan: &Plan) -> Result<Simulated> {
         }
     }
     let short = kinds.iter().zip(&planted).filter(|(_, n)| **n < plan.per_kind).map(|(k, n)| (*k, *n)).collect();
-    Ok(Simulated { seqs: sim.seqs, relative, planted: sim.planted, missing, short })
+    // the recombining repeats last, clear of every planted stretch
+    let mut repeats = Vec::new();
+    if let Some(mt) = mt.filter(|_| plan.recombining > 0) {
+        for _ in 0..plan.recombining {
+            if let Some(r) = sim.repeat(mt, &mut repeats) {
+                repeats.push(r);
+            }
+        }
+    }
+    Ok(Simulated { seqs: sim.seqs, relative, planted: sim.planted, missing, short, site_changes: plan.site_changes, repeats })
+}
+
+/// Bases `from..to` of a sequence: round the origin of a circular one, cut at
+/// the ends of a linear one.
+fn stretch_of(seq: &[u8], circular: bool, from: i64, to: i64) -> Vec<u8> {
+    let len = seq.len() as i64;
+    if len == 0 {
+        return Vec::new();
+    }
+    if circular {
+        (from..to.min(from + len)).map(|i| seq[i.rem_euclid(len) as usize]).collect()
+    } else {
+        seq[from.clamp(0, len) as usize..to.clamp(0, len) as usize].to_vec()
+    }
+}
+
+/// Bases of each side of a recombinant join on its side piece in the graph.
+pub const SIDE_PIECE: u64 = 500;
+
+/// Puts a planted copy's site back as it was: the copy (and a duplication of
+/// the site's bases) out, the bases it deleted in.
+fn undo(seq: &mut Vec<u8>, p: &Planted) {
+    let (end, back): (u64, &[u8]) = match &p.site {
+        Site::Clean => (p.at.end, &[]),
+        Site::Deletion(b) => (p.at.end, b),
+        Site::Duplication(n) => (p.at.end + n, &[]),
+    };
+    seq.splice(p.at.start as usize..end as usize, back.iter().copied());
 }
 
 /// Substitutions at `rate` per base in every sequence, case kept (N left).
@@ -461,8 +594,10 @@ pub struct Haplotypes {
     /// The nucleus's other haplotypes, each the edited nucleus without the
     /// transfers it lacks, with substitutions.
     others: Vec<Vec<Vec<u8>>>,
-    /// Per isoform chain: the isoform's join, with its organelle's index.
-    isoforms: Vec<(usize, Vec<u8>)>,
+    /// Molecules read beside the assembly's, each with its organelle's index
+    /// and its depth as a share of the organelle's: each isoform chain's
+    /// isoform join, then each recombining repeat's two recombinant joins.
+    molecules: Vec<(usize, Vec<u8>, f64)>,
 }
 
 /// Bases of an isoform's molecule each side of its join, in reads.
@@ -521,11 +656,11 @@ pub fn haplotypes(comps: &Compartments, sim: &Simulated, plan: &ReadPlan, seed: 
         })
         .collect();
     let cut = |seqs: &mut Vec<Vec<Vec<u8>>>, out: &dyn Fn(usize) -> bool, only: Option<usize>| {
-        let mut gone: Vec<Stretch> = sim.planted.iter().enumerate().filter(|&(i, p)| out(i) && only.is_none_or(|c| p.at.comp == c)).map(|(_, p)| p.at).collect();
+        let mut gone: Vec<&Planted> = sim.planted.iter().enumerate().filter(|&(i, p)| out(i) && only.is_none_or(|c| p.at.comp == c)).map(|(_, p)| p).collect();
         // last first, so earlier places hold
-        gone.sort_by_key(|s| std::cmp::Reverse((s.comp, s.seq, s.start)));
-        for s in gone {
-            seqs[s.comp][s.seq].drain(s.start as usize..s.end as usize);
+        gone.sort_by_key(|p| std::cmp::Reverse((p.at.comp, p.at.seq, p.at.start)));
+        for p in gone {
+            undo(&mut seqs[p.at.comp][p.at.seq], p);
         }
     };
     let mut first = sim.seqs.clone();
@@ -542,7 +677,7 @@ pub fn haplotypes(comps: &Compartments, sim: &Simulated, plan: &ReadPlan, seed: 
         others.push(hap.pop().expect("one compartment"));
     }
     // each isoform chain's isoform: the mitochondrion up to its MTPT's end, then on from the other stretch
-    let isoforms = sim
+    let mut molecules: Vec<(usize, Vec<u8>, f64)> = sim
         .planted
         .iter()
         .filter(|p| p.kind == Kind::NumtMtptIsoform)
@@ -552,10 +687,26 @@ pub fn haplotypes(comps: &Compartments, sim: &Simulated, plan: &ReadPlan, seed: 
             let (la, lb) = (sa.len() as u64, sb.len() as u64);
             let mut m: Vec<u8> = (0..ISOFORM_SIDE.min(la)).rev().map(|i| sa[((a.end + la - 1 - i) % la) as usize]).collect();
             m.extend((0..ISOFORM_SIDE.min(lb)).map(|i| sb[((b.start + i) % lb) as usize]));
-            (a.comp, m)
+            (a.comp, m, plan.isoform)
         })
         .collect();
-    Ok(Haplotypes { zygosity, ploidy: p_all, first, others, isoforms })
+    // each recombining repeat's recombinant joins: X-R-W and Z-R-Y
+    for r in &sim.repeats {
+        let c = r.first.comp;
+        let side = |st: &Stretch, before: bool| -> Vec<u8> {
+            let seq = &sim.seqs[c][st.seq];
+            let at = if before { st.start as i64 - ISOFORM_SIDE as i64 } else { st.end as i64 };
+            stretch_of(seq, comps.list[c].circular[st.seq], at, at + ISOFORM_SIDE as i64)
+        };
+        let rep = &sim.seqs[c][r.first.seq][r.first.start as usize..r.first.end as usize];
+        for (x, w) in [(&r.first, &r.second), (&r.second, &r.first)] {
+            let mut m = side(x, true);
+            m.extend_from_slice(rep);
+            m.extend(side(w, false));
+            molecules.push((c, m, r.share));
+        }
+    }
+    Ok(Haplotypes { zygosity, ploidy: p_all, first, others, molecules })
 }
 
 /// Writes HiFi-like reads of the haplotypes as FASTA (`>r1`, ...; one line
@@ -567,7 +718,9 @@ pub fn haplotypes(comps: &Compartments, sim: &Simulated, plan: &ReadPlan, seed: 
 /// isoform chain ([`Kind::NumtMtptIsoform`]), reads of its isoform's join:
 /// 6 kb of the mitochondrion up to the MTPT's end and 6 kb from where the
 /// other stretch starts, read at [`ReadPlan::isoform`] of the organelle's
-/// depth. Returns the reads and bases written.
+/// depth; and for each recombining repeat ([`Repeat`]) reads of its two
+/// recombinant joins, 6 kb each side of the repeat, at its share of the
+/// organelle's depth. Returns the reads and bases written.
 pub fn write_reads(w: &mut impl Write, comps: &Compartments, haps: &Haplotypes, plan: &ReadPlan, seed: u64) -> io::Result<(u64, u64)> {
     let mut rng = Rng::new(read_seed(seed).rotate_left(17));
     let (mut n, mut total) = (0u64, 0u64);
@@ -613,9 +766,9 @@ pub fn write_reads(w: &mut impl Write, comps: &Compartments, haps: &Haplotypes, 
             }
         }
     }
-    for (_, m) in &haps.isoforms {
+    for (_, m, share) in &haps.molecules {
         let len = m.len() as u64;
-        let target = (plan.depth * plan.organelle * plan.isoform * len as f64).round() as u64;
+        let target = (plan.depth * plan.organelle * share * len as f64).round() as u64;
         let mut made = 0u64;
         while made < target && len > 0 {
             let l = plan.length.0 + rng.below(plan.length.1 - plan.length.0 + 1);
@@ -665,14 +818,14 @@ impl Sim<'_> {
             let j = self.rng.below(i as u64 + 1) as usize;
             order.swap(i, j);
         }
-        let mut cut: Vec<Stretch> = order[..n].iter().map(|&i| self.planted[i].at).collect();
         for &i in &order[..n] {
             self.planted[i].lost = true;
         }
+        let mut cut: Vec<&Planted> = order[..n].iter().map(|&i| &self.planted[i]).collect();
         // last first, so earlier places hold
-        cut.sort_by_key(|s| std::cmp::Reverse((s.comp, s.seq, s.start)));
-        for s in cut {
-            rel[s.comp][s.seq].drain(s.start as usize..s.end as usize);
+        cut.sort_by_key(|p| std::cmp::Reverse((p.at.comp, p.at.seq, p.at.start)));
+        for p in cut {
+            undo(&mut rel[p.at.comp][p.at.seq], p);
         }
     }
 
@@ -755,19 +908,84 @@ impl Sim<'_> {
             let (copy, substitutions, indels) = mutate(&mut self.rng, &source, identity, self.plan.indels);
             let Some((seq, p)) = self.place(r) else { continue };
             let l = copy.len() as u64;
+            let site = self.site(r, seq, p);
             let s = &mut self.seqs[r][seq];
-            s.splice(p as usize..p as usize, copy);
+            // a deletion's bases go, a duplication's come again after the copy
+            let (gone, again) = match &site {
+                Site::Clean => (0, Vec::new()),
+                Site::Deletion(b) => (b.len() as u64, Vec::new()),
+                Site::Duplication(n) => (0, s[(p - n) as usize..p as usize].to_vec()),
+            };
+            let added = l + again.len() as u64;
+            s.splice(p as usize..(p + gone) as usize, copy.into_iter().chain(again));
+            // nothing planted lies within the spacing, so past the deletion too
             for st in self.planted.iter_mut().flat_map(|q| q.from.iter_mut().chain(std::iter::once(&mut q.at))) {
                 if st.comp == r && st.seq == seq && st.start >= p {
-                    st.start += l;
-                    st.end += l;
+                    st.start = st.start + added - gone;
+                    st.end = st.end + added - gone;
                 }
             }
             let at = Stretch { comp: r, seq, start: p, end: p + l };
-            self.planted.push(Planted { kind, from, at, reverse, identity, substitutions, indels, holds, when: self.when, lost: false });
+            self.planted.push(Planted { kind, from, at, reverse, identity, substitutions, indels, holds, when: self.when, lost: false, site });
             return true;
         }
         false
+    }
+
+    /// What an insertion at `p` of sequence `seq` of compartment `r` does to
+    /// its site ([`Plan::site_changes`]; no draw when 0).
+    fn site(&mut self, r: usize, seq: usize, p: u64) -> Site {
+        let most = self.plan.site_changes;
+        if most == 0 {
+            return Site::Clean;
+        }
+        let n = 1 + self.rng.below(most);
+        let len = self.seqs[r][seq].len() as u64;
+        match self.rng.below(3) {
+            1 if p + n <= len => Site::Deletion(self.seqs[r][seq][p as usize..(p + n) as usize].to_vec()),
+            2 if n <= p => Site::Duplication(n),
+            _ => Site::Clean,
+        }
+    }
+
+    /// A pair of recombining repeats in mitochondrion `mt` ([`Repeat`]):
+    /// a stretch clear of every planted stretch and repeat by the spacing,
+    /// copied exactly to a place as clear, every planted stretch and repeat
+    /// past it moved along.
+    fn repeat(&mut self, mt: usize, done: &mut [Repeat]) -> Option<Repeat> {
+        let sp = self.plan.spacing;
+        let apart = |a: &Stretch, b: &Stretch| a.comp != b.comp || a.seq != b.seq || a.end + sp <= b.start || b.end + sp <= a.start;
+        for _ in 0..TRIES {
+            let (lo, hi) = (self.plan.repeat_length.0 as f64, self.plan.repeat_length.1 as f64);
+            let len = (lo.ln() + self.rng.unit() * (hi.ln() - lo.ln())).exp().round() as u64;
+            let Some(first) = self.donor(mt, len, true) else { continue };
+            if done.iter().any(|r| !apart(&first, &r.first) || !apart(&first, &r.second)) {
+                continue;
+            }
+            let src = self.seqs[mt][first.seq][first.start as usize..first.end as usize].to_vec();
+            let n = src.iter().filter(|&&c| !matches!(c, b'A' | b'C' | b'G' | b'T' | b'a' | b'c' | b'g' | b't')).count();
+            if n > 0 || tandem(&src) {
+                continue;
+            }
+            let Some((seq, p)) = self.place(mt) else { continue };
+            let at = Stretch { comp: mt, seq, start: p, end: p };
+            if !apart(&at, &first) || done.iter().any(|r| !apart(&at, &r.first) || !apart(&at, &r.second)) {
+                continue;
+            }
+            let (sl, sh) = self.plan.recombinant;
+            let share = sl + self.rng.unit() * (sh - sl);
+            self.seqs[mt][seq].splice(p as usize..p as usize, src);
+            let mut first = first;
+            let moved = self.planted.iter_mut().flat_map(|q| q.from.iter_mut().chain(std::iter::once(&mut q.at)));
+            for st in moved.chain(done.iter_mut().flat_map(|r| [&mut r.first, &mut r.second])).chain(std::iter::once(&mut first)) {
+                if st.comp == mt && st.seq == seq && st.start >= p {
+                    st.start += len;
+                    st.end += len;
+                }
+            }
+            return Some(Repeat { first, second: Stretch { comp: mt, seq, start: p, end: p + len }, share });
+        }
+        None
     }
 
     /// A copy length, drawn evenly on a log scale.
@@ -904,20 +1122,44 @@ pub fn revcomp(s: &[u8]) -> Vec<u8> {
 }
 
 /// Writes the edited mitochondrion's assembly graph as GFA 1, if any isoform
-/// chain ([`Kind::NumtMtptIsoform`]) was planted: each mitochondrial sequence
-/// cut into segments at the ends of the stretches the chains join, linked
-/// in order (round the circle for a circular one), and one link more per
-/// chain, from the segment ending at its MTPT's end to the segment starting
-/// where the other stretch starts: the isoform join. Every segment has the
-/// same depth (`DP:f:100`). Returns whether it wrote a graph.
+/// chain ([`Kind::NumtMtptIsoform`]) or recombining repeat ([`Repeat`]) was
+/// planted: each mitochondrial sequence cut into segments, linked in order
+/// (round the circle for a circular one), every one at depth 100
+/// (`DP:f:100`). Per chain, one link more, from the segment ending at its
+/// MTPT's end to the segment starting where the other stretch starts: the
+/// isoform join. Per repeat, two side pieces, `rNa` and `rNb`, each 500 bp
+/// ([`SIDE_PIECE`]) before one copy, the repeat, and 500 bp after the other
+/// copy (X-R-W and Z-R-Y), at the recombinant's depth (its share of 100),
+/// linked from the segment ending where it starts to the segment starting
+/// where it ends: low pieces with no k-mer of their own, as an assembler
+/// leaves a recombination across a repeat. Returns whether it wrote a graph.
 pub fn write_graph(w: &mut impl Write, comps: &Compartments, sim: &Simulated) -> io::Result<bool> {
     let Some(mt) = comps.find("mito") else { return Ok(false) };
     let chains: Vec<&Planted> = sim.planted.iter().filter(|p| p.kind == Kind::NumtMtptIsoform).collect();
-    if chains.is_empty() {
+    if chains.is_empty() && sim.repeats.is_empty() {
         return Ok(false);
     }
     writeln!(w, "H\tVN:Z:1.0")?;
     let name = |q: usize, i: usize| format!("s{}_{}", q + 1, i + 1);
+    let circular = |q: usize| comps.list[mt].circular[q];
+    // a point of sequence q, round a circle or within a linear sequence's ends
+    let point = |q: usize, x: i64| -> u64 {
+        let len = sim.seqs[mt][q].len() as i64;
+        if circular(q) { x.rem_euclid(len.max(1)) as u64 } else { x.clamp(0, len) as u64 }
+    };
+    let side = SIDE_PIECE as i64;
+    // per repeat, its side pieces: (start sequence, start, end sequence, end)
+    let pieces: Vec<[(usize, u64, usize, u64); 2]> = sim
+        .repeats
+        .iter()
+        .map(|r| {
+            let (f, sc) = (r.first, r.second);
+            [
+                (f.seq, point(f.seq, f.start as i64 - side), sc.seq, point(sc.seq, sc.end as i64 + side)),
+                (sc.seq, point(sc.seq, sc.start as i64 - side), f.seq, point(f.seq, f.end as i64 + side)),
+            ]
+        })
+        .collect();
     // per sequence: the cuts (segment i starts at cut i)
     let mut cuts: Vec<Vec<u64>> = Vec::new();
     for (q, seq) in sim.seqs[mt].iter().enumerate() {
@@ -932,6 +1174,14 @@ pub fn write_graph(w: &mut impl Write, comps: &Compartments, sim: &Simulated) ->
                 c.push(b.start % len);
             }
         }
+        for &(sa, a, sb, b) in pieces.iter().flatten() {
+            if sa == q && a < seq.len() as u64 {
+                c.push(a);
+            }
+            if sb == q && b < seq.len() as u64 {
+                c.push(b);
+            }
+        }
         c.sort_unstable();
         c.dedup();
         for (i, &x) in c.iter().enumerate() {
@@ -943,24 +1193,82 @@ pub fn write_graph(w: &mut impl Write, comps: &Compartments, sim: &Simulated) ->
         for i in 0..c.len() {
             if i + 1 < c.len() {
                 writeln!(w, "L\t{}\t+\t{}\t+\t0M", name(q, i), name(q, i + 1))?;
-            } else if comps.list[mt].circular[q] && c.len() > 1 {
+            } else if circular(q) && c.len() > 1 {
                 writeln!(w, "L\t{}\t+\t{}\t+\t0M", name(q, i), name(q, 0))?;
             }
         }
         cuts.push(c);
     }
+    // the segment ending at cut x of sequence q (none at a linear sequence's start), and the one
+    // starting there (none at its end)
+    let ending = |q: usize, x: u64| -> Option<usize> {
+        let c = &cuts[q];
+        let i = c.iter().position(|&y| y == x % (sim.seqs[mt][q].len() as u64).max(1))?;
+        if i > 0 {
+            Some(i - 1)
+        } else if circular(q) {
+            Some(c.len() - 1)
+        } else {
+            None
+        }
+    };
+    let starting = |q: usize, x: u64| -> Option<usize> { cuts[q].iter().position(|&y| y == x) };
     for p in &chains {
         let (a, b) = (p.from[0], p.from[1]);
-        let la = (sim.seqs[mt][a.seq].len() as u64).max(1);
         let lb = (sim.seqs[mt][b.seq].len() as u64).max(1);
-        // the segment ending at the MTPT's end: the one before the cut there
-        let ca = &cuts[a.seq];
-        let ia = ca.iter().position(|&x| x == a.end % la).expect("a cut at the MTPT's end");
-        let ia = if ia == 0 { ca.len() - 1 } else { ia - 1 };
-        let ib = cuts[b.seq].iter().position(|&x| x == b.start % lb).expect("a cut at the stretch's start");
+        let ia = ending(a.seq, a.end).expect("a cut at the MTPT's end");
+        let ib = starting(b.seq, b.start % lb).expect("a cut at the stretch's start");
         writeln!(w, "L\t{}\t+\t{}\t+\t0M", name(a.seq, ia), name(b.seq, ib))?;
     }
+    for (n, (r, ends)) in sim.repeats.iter().zip(&pieces).enumerate() {
+        let rep = &sim.seqs[mt][r.first.seq][r.first.start as usize..r.first.end as usize];
+        for (k, &(sa, a, sb, b)) in ends.iter().enumerate() {
+            let (x, y) = if k == 0 { (r.first, r.second) } else { (r.second, r.first) };
+            // from the cut it starts at (the same point, round a circle or within a line's ends)
+            let mut seq = stretch_of(&sim.seqs[mt][sa], circular(sa), x.start as i64 - side, x.start as i64);
+            seq.extend_from_slice(rep);
+            seq.extend(stretch_of(&sim.seqs[mt][sb], circular(sb), y.end as i64, y.end as i64 + side));
+            let piece = format!("r{}{}", n + 1, if k == 0 { 'a' } else { 'b' });
+            w.write_all(format!("S\t{piece}\t").as_bytes())?;
+            w.write_all(&seq.to_ascii_uppercase())?;
+            writeln!(w, "\tDP:f:{:.1}", 100.0 * r.share)?;
+            if let Some(i) = ending(sa, a) {
+                writeln!(w, "L\t{}\t+\t{piece}\t+\t0M", name(sa, i))?;
+            }
+            if let Some(j) = starting(sb, b) {
+                writeln!(w, "L\t{piece}\t+\t{}\t+\t0M", name(sb, j))?;
+            }
+        }
+    }
     Ok(true)
+}
+
+/// Writes the recombining repeats ([`Repeat`]) as `repeats.tsv`: each pair's
+/// length, its two copies, the recombinant molecules' depth as a share of
+/// the organelle's (`share`), the share of the reads crossing from a copy's
+/// flank into the repeat that hold a recombinant join (`read_share`,
+/// share / (1 + share): the assembled arrangement is read at the organelle's
+/// full depth beside them), and the side pieces in `mito.gfa`.
+pub fn write_repeats(w: &mut impl Write, comps: &Compartments, sim: &Simulated) -> io::Result<()> {
+    writeln!(w, "repeat\tlength\tfirst\tsecond\tshare\tread_share\tpieces")?;
+    let name = |s: &Stretch| comps.list[s.comp].genome.name(s.seq).to_string();
+    for (i, r) in sim.repeats.iter().enumerate() {
+        writeln!(
+            w,
+            "R{n}\t{}\t{}:{}-{}\t{}:{}-{}\t{:.4}\t{:.4}\tr{n}a,r{n}b",
+            r.first.len(),
+            name(&r.first),
+            r.first.start,
+            r.first.end,
+            name(&r.second),
+            r.second.start,
+            r.second.end,
+            r.share,
+            r.share / (1.0 + r.share),
+            n = i + 1
+        )?;
+    }
+    Ok(())
 }
 
 /// Writes the edited assembly as FASTA, 80 bases a line: the nucleus first,
@@ -1013,7 +1321,8 @@ pub fn write_truth_reads(w: &mut impl Write, comps: &Compartments, sim: &Simulat
     let zygosity = haps.map(|h| (&h.zygosity[..], h.ploidy));
     writeln!(
         w,
-        "id\tkind\tclass\tdonor\tfrom\trecipient\tseq\tstart\tend\tlength\tstrand\tidentity\tsubstitutions\tindels\tholds\twhen\trelative{}",
+        "id\tkind\tclass\tdonor\tfrom\trecipient\tseq\tstart\tend\tlength\tstrand\tidentity\tsubstitutions\tindels\tholds\twhen\trelative{}{}",
+        if sim.site_changes > 0 { "\tsite" } else { "" },
         if zygosity.is_some() { "\treads" } else { "" }
     )?;
     let name = |s: &Stretch| comps.list[s.comp].genome.name(s.seq).to_string();
@@ -1021,7 +1330,7 @@ pub fn write_truth_reads(w: &mut impl Write, comps: &Compartments, sim: &Simulat
         let from: Vec<String> = p.from.iter().map(|s| format!("{}:{}-{}", name(s), s.start, s.end)).collect();
         writeln!(
             w,
-            "P{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.2}\t{}\t{}\t{}\t{}\t{}{}",
+            "P{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.2}\t{}\t{}\t{}\t{}\t{}{}{}",
             i + 1,
             p.kind.name(),
             p.kind.class(),
@@ -1048,6 +1357,7 @@ pub fn write_truth_reads(w: &mut impl Write, comps: &Compartments, sim: &Simulat
                 (When::Before, true) => "lost",
                 (When::After, _) => "empty",
             },
+            if sim.site_changes > 0 { format!("\t{}", p.site.name()) } else { String::new() },
             zygosity.map_or(String::new(), |(z, p)| format!("\t{}", z[i].name(p))),
         )?;
     }
@@ -1283,6 +1593,126 @@ mod tests {
         let want = rp.depth / 4.0 * nuclear as f64 + rp.depth * rp.organelle * (total(&haps.first[1]) + total(&haps.first[2])) as f64;
         assert!((bases as f64 / want - 1.0).abs() < 0.02, "{bases} bases, {want} wanted");
         assert_eq!(Zygosity::Haplotypes(3).name(4), "3/4");
+    }
+
+    #[test]
+    fn site_changes_are_undone_wherever_the_copy_is_not() {
+        let c = comps(true);
+        let plan = Plan { identity: (100.0, 100.0), site_changes: 20, ..plan() };
+        let sim = simulate(&c, &plan).unwrap();
+        let kinds = |f: &dyn Fn(&Site) -> bool| sim.planted.iter().filter(|p| f(&p.site)).count();
+        assert!(kinds(&|s| *s == Site::Clean) > 0 && kinds(&|s| matches!(s, Site::Deletion(_))) > 0 && kinds(&|s| matches!(s, Site::Duplication(_))) > 0);
+        for p in &sim.planted {
+            let (copy, source) = copy_of(&sim, p);
+            assert_eq!(copy, source, "{p:?}");
+            let seq = &sim.seqs[p.at.comp][p.at.seq];
+            let (a, b) = (p.at.start as usize, p.at.end as usize);
+            match &p.site {
+                // the bases before the copy stand again after it
+                Site::Duplication(n) => assert!((1..=20).contains(n) && seq[a - *n as usize..a] == seq[b..b + *n as usize]),
+                Site::Deletion(d) => assert!((1..=20).contains(&d.len())),
+                Site::Clean => {}
+            }
+        }
+        let original = |i: usize, s: usize| {
+            let mut v = Vec::new();
+            c.list[i].genome.letters(s, 0, c.list[i].genome.seq_len(s), &mut v);
+            v
+        };
+        // every transfer in no read: the first haplotype is the assembly as it was
+        let none = ReadPlan { depth: 2.0, organelle: 1.0, length: (1000, 2000), some: 0.0, unread: 1.0, ..ReadPlan::default() };
+        let haps = haplotypes(&c, &sim, &none, 1).unwrap();
+        for (i, comp) in c.list.iter().enumerate() {
+            assert_eq!(haps.first[i].len(), comp.genome.len());
+            for (s, seq) in haps.first[i].iter().enumerate() {
+                assert_eq!(*seq, original(i, s), "compartment {i}, sequence {s}");
+            }
+        }
+        // every nuclear transfer on the first of two haplotypes: the second is the nucleus as it was
+        let one = ReadPlan { het: 0.0, some: 1.0, unread: 0.0, ..none };
+        let haps = haplotypes(&c, &sim, &one, 1).unwrap();
+        assert!((0..2).all(|s| haps.others[0][s] == original(0, s)));
+        // a relative that lost every transfer, with no substitutions, is the assembly as it was
+        let split = Split { identity: 95.0, before: 1.0, losses: 1.0, divergence: 0.0 };
+        let rel = simulate(&c, &Plan { identity: (85.0, 100.0), split: Some(split), ..plan.clone() }).unwrap();
+        assert!(rel.planted.iter().any(|p| p.site != Site::Clean));
+        let rel = rel.relative.unwrap();
+        assert!(c.list.iter().enumerate().all(|(i, comp)| (0..comp.genome.len()).all(|s| rel[i][s] == original(i, s))));
+        // truth.tsv says what each did
+        let mut out = Vec::new();
+        write_truth(&mut out, &c, &sim).unwrap();
+        let t = String::from_utf8(out).unwrap();
+        assert!(t.lines().next().unwrap().ends_with("\tsite") && t.contains("\tdeletion:") && t.contains("\tduplication:"));
+        // a change as long as the spacing is refused
+        assert!(simulate(&c, &Plan { site_changes: 1000, ..plan }).is_err());
+    }
+
+    #[test]
+    fn recombining_repeats_are_read_at_their_share_and_their_side_pieces_hold_no_kmer_of_their_own() {
+        let c = comps(true);
+        let plan = Plan { identity: (100.0, 100.0), recombining: 3, repeat_length: (100, 400), recombinant: (0.1, 0.1), ..plan() };
+        let sim = simulate(&c, &plan).unwrap();
+        assert_eq!(sim.repeats.len(), 3);
+        let mt = &sim.seqs[1][0];
+        for r in &sim.repeats {
+            assert_eq!(mt[r.first.start as usize..r.first.end as usize], mt[r.second.start as usize..r.second.end as usize]);
+            assert!((100..=400).contains(&r.first.len()) && (r.share - 0.1).abs() < 1e-12);
+        }
+        // the transfers' copies are still where the table says, and the same as without repeats
+        for p in &sim.planted {
+            let (copy, source) = copy_of(&sim, p);
+            assert_eq!(copy, source, "{p:?}");
+        }
+        let without = simulate(&c, &Plan { recombining: 0, ..plan.clone() }).unwrap();
+        assert_eq!(without.planted.len(), sim.planted.len());
+        assert!(without.repeats.is_empty() && !write_graph(&mut Vec::new(), &c, &without).unwrap());
+        // the graph's side pieces: every 31-mer in the mitochondrion (round its origin), at the
+        // recombinant's depth, with a link in and a link out
+        let mut g = Vec::new();
+        assert!(write_graph(&mut g, &c, &sim).unwrap());
+        let g = String::from_utf8(g).unwrap();
+        let round: Vec<u8> = mt.iter().chain(&mt[..1000]).copied().collect();
+        let kmers: HashSet<&[u8]> = round.windows(31).collect();
+        let pieces: Vec<Vec<&str>> = g.lines().filter(|l| l.starts_with("S\tr")).map(|l| l.split('\t').collect()).collect();
+        assert_eq!(pieces.len(), 6);
+        for f in &pieces {
+            assert_eq!(f[3], "DP:f:10.0");
+            assert!(f[2].len() > 1000 && f[2].as_bytes().windows(31).all(|w| kmers.contains(w)), "{}", f[1]);
+            let tag = format!("\t{}\t", f[1]);
+            assert_eq!(g.lines().filter(|l| l.starts_with("L\t") && l.contains(&tag)).count(), 2);
+        }
+        // the reads: across both copies of each repeat, a tenth as many recombinant molecules as
+        // assembled (about 22 reads a join here, so pooled over the six joins)
+        let rp = ReadPlan { depth: 5.0, organelle: 50.0, length: (3000, 6000), errors: 0.0, het: 0.0, some: 0.0, unread: 0.0, ..ReadPlan::default() };
+        let haps = haplotypes(&c, &sim, &rp, 1).unwrap();
+        assert_eq!(haps.molecules.len(), 6);
+        let mut out = Vec::new();
+        write_reads(&mut out, &c, &haps, &rp, 1).unwrap();
+        let reads: Vec<&[u8]> = out.split(|&b| b == b'\n').filter(|l| !l.is_empty() && l[0] != b'>').collect();
+        let has = |pat: &[u8]| {
+            let rc = revcomp(pat);
+            reads.iter().filter(|r| r.windows(pat.len()).any(|w| w == pat || w == &rc[..])).count()
+        };
+        let (mut assembled, mut recombinant) = (0, 0);
+        for r in &sim.repeats {
+            let rep = &mt[r.first.start as usize..r.first.end as usize];
+            let before = |x: &Stretch| stretch_of(mt, true, x.start as i64 - 50, x.start as i64);
+            let after = |x: &Stretch| stretch_of(mt, true, x.end as i64, x.end as i64 + 50);
+            for (x, y) in [(&r.first, &r.second), (&r.second, &r.first)] {
+                assembled += has(&[&before(x)[..], rep, &after(x)].concat());
+                recombinant += has(&[&before(x)[..], rep, &after(y)].concat());
+            }
+        }
+        let got = recombinant as f64 / (assembled + recombinant) as f64;
+        assert!(recombinant > 60 && (got - 0.1 / 1.1).abs() < 0.02, "{assembled} assembled, {recombinant} recombinant");
+        let mut t = Vec::new();
+        write_repeats(&mut t, &c, &sim).unwrap();
+        let t = String::from_utf8(t).unwrap();
+        assert_eq!(t.lines().count(), 4);
+        assert!(t.lines().nth(1).unwrap().ends_with("\t0.1000\t0.0909\tr1a,r1b"));
+        // shares and lengths that can't be are refused, and so is a genome without a mitochondrion
+        assert!(simulate(&c, &Plan { recombinant: (0.0, 0.1), ..plan.clone() }).is_err());
+        assert!(simulate(&c, &Plan { repeat_length: (20, 400), ..plan.clone() }).is_err());
     }
 
     #[test]

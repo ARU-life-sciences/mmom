@@ -321,6 +321,24 @@ struct SimulateArgs {
     /// With --split-identity: substitutions per site made in the relative
     #[arg(long, default_value_t = 0.03)]
     relative_divergence: f64,
+    /// Each insertion also changes its site, drawn evenly: nothing, a deletion of 1 to N bases
+    /// there, or a duplication of the 1 to N bases before it after the copy; the haplotypes
+    /// without the copy have the site as it was (truth.tsv's site column says which). 0: clean
+    /// insertions
+    #[arg(long, value_name = "N", default_value_t = 0)]
+    site_changes: u64,
+    /// Pairs of recombining repeats to plant in the mitochondrion: a stretch copied exactly
+    /// elsewhere in it, with reads of recombinant molecules (--reads) and their joins as low side
+    /// pieces in the mitochondrion's graph (mito.gfa); repeats.tsv has the truth
+    #[arg(long, value_name = "N", default_value_t = 0)]
+    recombining: usize,
+    /// With --recombining: repeat lengths, MIN-MAX, drawn evenly on a log scale (k for thousands)
+    #[arg(long, default_value = "100-1500")]
+    repeat_length: String,
+    /// With --recombining: the recombinant molecules' depth, as a share of the organelle's,
+    /// MIN-MAX, drawn evenly per pair (under 0.2 for low side pieces)
+    #[arg(long, default_value = "0.02-0.15")]
+    recombinant: String,
     /// Also make reads (reads.fa) at this nuclear depth over all the haplotypes: HiFi-like, from
     /// the nucleus's haplotypes and the organelles, some transfers on some haplotypes only and
     /// some in no read (truth.tsv's reads column says which)
@@ -990,6 +1008,11 @@ fn simulate(a: &SimulateArgs) -> mmom::Result<()> {
         sp.divergence = a.relative_divergence;
         plan.split = Some(sp);
     }
+    plan.site_changes = a.site_changes;
+    plan.recombining = a.recombining;
+    let (lo, hi) = range(&a.repeat_length, "--repeat-length")?;
+    plan.repeat_length = (lo.round() as u64, hi.round() as u64);
+    plan.recombinant = range(&a.recombinant, "--recombinant")?;
     let t = Instant::now();
     let comps = Compartments::read(&i, a.input.threads)?;
     eprintln!("mmom: {} ({:.1} s)", describe(&comps), t.elapsed().as_secs_f64());
@@ -1012,8 +1035,14 @@ fn simulate(a: &SimulateArgs) -> mmom::Result<()> {
     if sim.relative.is_some() {
         write("relative.fa", &|w| mmom::simulate::write_relative(w, &comps, &sim))?;
     }
-    if sim.planted.iter().any(|p| p.kind == mmom::simulate::Kind::NumtMtptIsoform) {
+    if sim.planted.iter().any(|p| p.kind == mmom::simulate::Kind::NumtMtptIsoform) || !sim.repeats.is_empty() {
         write("mito.gfa", &|w| mmom::simulate::write_graph(w, &comps, &sim).map(|_| ()))?;
+    }
+    if plan.recombining > 0 {
+        if sim.repeats.len() < plan.recombining {
+            eprintln!("mmom: {} pairs of recombining repeats planted of {} asked for (no room left)", sim.repeats.len(), plan.recombining);
+        }
+        write("repeats.tsv", &|w| mmom::simulate::write_repeats(w, &comps, &sim))?;
     }
     let haps = match a.reads {
         Some(depth) => {
