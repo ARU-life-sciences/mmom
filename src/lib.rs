@@ -71,6 +71,7 @@ pub mod reads;
 pub mod relative;
 pub mod search;
 pub mod simulate;
+pub mod spans;
 pub mod state;
 
 pub use compartment::{Compartment, Compartments, Inputs, NUCLEAR};
@@ -260,6 +261,23 @@ pub fn joins(graphs: &[graph::Graph]) -> Vec<graph::Join> {
 /// graph's low pieces ([`graph::Graph::assess`]). Without graphs or chains,
 /// [`reads::gather`] alone.
 pub fn evidence(
+    comps: &Compartments,
+    matches: &[Match],
+    events: &[Event],
+    r: &reads::Reads,
+    graphs: &[graph::Graph],
+    chains: Option<&mut [chain::Chain]>,
+    threads: usize,
+) -> Result<(reads::Evidence, Vec<Option<graph::Assessment>>)> {
+    let (mut ev, sidepaths) = evidence_kmers(comps, matches, events, r, graphs, chains, threads)?;
+    if !r.span.is_empty() {
+        ev.spans = Some(spans::gather(comps, matches, events, &ev, threads)?);
+    }
+    Ok((ev, sidepaths))
+}
+
+/// The k-mer evidence of [`evidence`].
+fn evidence_kmers(
     comps: &Compartments,
     matches: &[Match],
     events: &[Event],

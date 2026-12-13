@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Reads across whole stretches: `scan --span` and `reads --span`, with `--reads` (FASTA or FASTQ),
+  test each stretch with the reads that cross it from flank to flank, anchored by single-copy
+  k-mers, and place each read by edit distance as holding the insert or the site without it:
+  `spans.tsv` gives the reads with and without it and a call on haplotypes (or copies, in an
+  organelle), or `unsupported` where no read holds the assembly there. Each distinct stretch is
+  tested once, however many events share it. With `--kmers` too, the k-mers come from the table
+  and only this pass reads the files. The other tables are byte-identical with `--span` or without.
 - `mmom simulate --site-changes N`: each insertion also deletes 1 to N host bases at its site or
   duplicates the 1 to N bases before it, or neither; haplotypes without the copy have the site as it
   was, and `truth.tsv` gains a `site` column.

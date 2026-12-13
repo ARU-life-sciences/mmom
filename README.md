@@ -247,6 +247,29 @@ support is kept apart from the direction and its grade.
 relative: the tables are those `scan --kmers` (or `--reads`) would have written, byte for byte
 apart from the provenance line. Given again, the new reads replace the old.
 
+`--span` (with `--reads`, FASTA or FASTQ) also tests each stretch with the reads that cross it
+whole, from one flank to the other (`spans.tsv`), which the k-mers crossing a join can't do where a
+repeat or a copy elsewhere shares them. With `--kmers` as well, the k-mers come from the table and
+only this pass reads the files. Anchors are one in eight of the k-mers in the kilobase of flank on
+each side, at least 50 bp from the breakpoint (the bases an insertion deleted or duplicated lie
+between), single-copy in the stretch's compartment, with any copies elsewhere bringing at most half
+its depth (nuclear copies of a mitochondrial flank; never an organelle's copy of a nuclear one: the
+reads from those copies cross the stretch too, as the copy has it, and the call allows for them,
+`elsewhere`); a read holding two or more of them on each side, the same
+way round, crosses the stretch. Its bases between the anchors nearest the insert are compared by
+edit distance with the assembly's (`with` the insert) and with the insert cut out (`without`), or
+are `other` (neither within 30 bases, for those an insertion deleted or duplicated, and 2.5% of
+its length). A read shorter at the site must reach as far
+past its anchors as one with the insert would need to, so long inserts aren't undercounted, and up to 200 reads per stretch are placed, those whose names hash
+lowest, the same at any thread count. The share holding the insert gives the call:
+`all_haplotypes` or `some_haplotypes` with the haplotypes (`M/P`, by the same rule as the
+k-mers'), `unclear` (also where some reads hold it and most hold neither), `low`, `absent` (no
+read holds it as assembled, whatever they hold instead), `all_copies` or `some_copies` in an
+organelle; `unsupported` where no read holds the insert and under a quarter of the 20 or more reads
+expected cross (no read holds the assembly there; those crossing came from a copy elsewhere); under 5
+reads placed, `too_long` where the reads' lengths and the depth give fewer than 5 crossing a
+stretch on every copy (`expected`), else `too_few`; and `no_anchors` under two anchors on a side.
+
 On planted transfers (`tests/reads.rs`: 20 into a random genome, reads at a depth of 60 over both
 haplotypes; 13 transfers on both, 2 on one haplotype, 5 in no read), every one gets the right
 support, from the reads and from a table made of them, which count every junction alike. In a
@@ -347,6 +370,7 @@ provenance line (leave it out with `--no-provenance`).
 | `graph.tsv` | segment of each graph (with `--graph`): length, depth from its tags and over the graph's, low, its piece, where it lies on the assembled sequence |
 | `links.tsv` | link of each graph: overlap, `assembled`, `isoform`, `open` or `unplaced`, whether the assembled sequence holds the overlap twice, and an isoform's out and in places |
 | `sidepaths.tsv` | low piece of each graph: segments, bases, depth and ratio, embedded (a side path), bases on the assembled sequence, links to the rest; with reads its own k-mers, their median count, the organelle's and nucleus's depths, the shares in the nuclear assembly and the plastid, joins tested and unsupported, the verdict |
+| `spans.tsv` | stretch tested with the reads crossing it whole (with `--span`): event, side, compartment, sequence, the two breakpoints and the bases between, single-copy anchors on each side, reads expected to cross and found crossing, reads placed and of them holding the insert, the site without it, or neither, the share holding it, the depth and the depth copies of its anchors elsewhere bring, the call and the haplotypes |
 | `reads.tsv` | the reads: table or files, k, where the depth came from and the histogram's peaks, the depth over all the copies and of one, the copies and where they came from with the fit's weights, each organelle's depth, events and junctions tested, junctions by call, events by support and by haplotypes |
 | `state.tsv` | not a table: what `mmom relative` and `mmom reads` need (the scan's arguments and directory, the compartments' fingerprints, the search's alignments and the gene calls) |
 | `relatives.tsv` | relative: its file and date, organelles compared, nuclear bases aligned, nuclear sites in each state, calls each way, the anchors' divergence, the split on the events' clock with its interval, the rate it implies |

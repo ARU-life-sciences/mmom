@@ -21,8 +21,9 @@ use crate::{Compartments, Error, Event, Gene, Match, Result, Run};
 /// `compartments.tsv`, `repeats.tsv`, `genes.tsv` (when genes were called),
 /// `hits.tsv`, `events.tsv`, `events.HOST.bed` for each host compartment with
 /// events, `summary.tsv`, `classes.tsv`, `ages.tsv`, with relatives
-/// `relative.tsv` and `relatives.tsv`, and with reads `junctions.tsv` and
-/// `reads.tsv`. Returns the paths written.
+/// `relative.tsv` and `relatives.tsv`, with reads `junctions.tsv` and
+/// `reads.tsv`, and with reads across whole sites `spans.tsv`. Returns the
+/// paths written.
 pub fn write_all(run: &Run, dir: &Path, prov: &Provenance) -> Result<Vec<PathBuf>> {
     std::fs::create_dir_all(dir).map_err(|e| Error::Output { path: dir.into(), source: e })?;
     let mut written = Vec::new();
@@ -61,6 +62,9 @@ pub fn write_all(run: &Run, dir: &Path, prov: &Provenance) -> Result<Vec<PathBuf
     if let Some(ev) = &run.reads {
         file("junctions.tsv", &|w| junctions(w, c, &run.events, ev))?;
         file("reads.tsv", &|w| reads(w, c, &run.events, ev))?;
+        if let Some(sp) = &ev.spans {
+            file("spans.tsv", &|w| spans(w, c, &run.events, sp))?;
+        }
     }
     if let Some(ch) = &run.chains {
         file("chains.tsv", &|w| chains(w, c, &run.events, ch))?;
@@ -827,6 +831,51 @@ pub fn junctions(w: &mut dyn Write, c: &Compartments, evs: &[Event], ev: &crate:
             j.call.name(),
             j.haplotypes.map_or("-".to_string(), |m| format!("{m}/{}", ev.depth.ploidy)),
             ev.support[j.event].name(),
+        )?;
+    }
+    Ok(())
+}
+
+/// `spans.tsv`: one row per tested stretch ([`crate::spans`]): the event, the
+/// side (`host`, or `other` for a piece in the other compartment), its
+/// compartment and sequence, the left and right breakpoints (as in
+/// `junctions.tsv`) and the bases between, the single-copy anchors found on
+/// each side, the reads expected to cross the stretch with it on every copy
+/// and those found crossing, those placed (at most 200) and of them those
+/// holding the insert, the site without it, or neither, the share holding
+/// it, the depth the expectation is made against and the depth its
+/// anchors' copies in other compartments bring (their reads cross it too),
+/// the call and the haplotypes holding the insert (`M/P`).
+pub fn spans(w: &mut dyn Write, c: &Compartments, evs: &[Event], sp: &crate::spans::Spans) -> std::io::Result<()> {
+    writeln!(
+        w,
+        "event\tside\tcomp\tseq\tstart\tend\tlength\tanchors_left\tanchors_right\texpected\tcrossing\tplaced\twith\twithout\tother\tshare\tdepth\telsewhere\tcall\thaplotypes"
+    )?;
+    for s in &sp.spans {
+        let placed = s.placed();
+        writeln!(
+            w,
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.1}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.1}\t{:.1}\t{}\t{}",
+            evs[s.event].id,
+            s.on.name(),
+            c.list[s.comp].name,
+            c.seq_name(s.comp, s.seq),
+            s.start,
+            s.end,
+            s.length,
+            s.anchors[0],
+            s.anchors[1],
+            s.expected,
+            s.crossing,
+            placed,
+            s.with,
+            s.without,
+            s.other,
+            if placed > 0 { format!("{:.2}", s.with as f64 / placed as f64) } else { "-".to_string() },
+            s.depth,
+            s.elsewhere,
+            s.call.name(),
+            s.haplotypes.map_or("-".to_string(), |m| format!("{m}/{}", sp.ploidy)),
         )?;
     }
     Ok(())

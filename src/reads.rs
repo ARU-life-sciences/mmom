@@ -89,25 +89,35 @@ pub struct Reads {
     /// The genome's copies of each place (haplotypes), if known; else it is
     /// found ([`Depth::ploidy`]).
     pub ploidy: Option<u32>,
+    /// Read files (FASTA or FASTQ) to also test each stretch with, by the
+    /// reads that cross it whole ([`crate::spans`]); none: not tested so.
+    pub span: Vec<PathBuf>,
 }
 
 impl Reads {
     /// A k-mer table of the reads.
     pub fn table(path: impl Into<PathBuf>) -> Reads {
-        Reads { source: Source::Table(path.into()), k: 31, depth: None, ploidy: None }
+        Reads { source: Source::Table(path.into()), k: 31, depth: None, ploidy: None, span: Vec::new() }
     }
 
     /// Read files, counted at k = 31.
     pub fn files<P: Into<PathBuf>>(paths: impl IntoIterator<Item = P>) -> Reads {
-        Reads { source: Source::Reads(paths.into_iter().map(Into::into).collect()), k: 31, depth: None, ploidy: None }
+        Reads { source: Source::Reads(paths.into_iter().map(Into::into).collect()), k: 31, depth: None, ploidy: None, span: Vec::new() }
     }
 
-    /// The files read: the table (its `.ktab`), or the reads.
+    /// The files read: the table (its `.ktab`) or the reads, and the reads
+    /// for whole stretches.
     pub fn paths(&self) -> Vec<PathBuf> {
-        match &self.source {
+        let mut v = match &self.source {
             Source::Table(p) => vec![ktab(p)],
             Source::Reads(v) => v.clone(),
+        };
+        for p in &self.span {
+            if !v.contains(p) {
+                v.push(p.clone());
+            }
         }
+        v
     }
 }
 
@@ -456,23 +466,26 @@ pub struct Evidence {
     pub haplotypes: Vec<Option<u32>>,
     /// Seconds taken (not in the tables, which stay the same run to run).
     pub seconds: f64,
+    /// What the reads across each whole stretch say, when asked for
+    /// ([`Reads::span`]).
+    pub spans: Option<crate::spans::Spans>,
 }
 
 /// A stretch whose two ends are tested: (compartment, sequence, start, end;
 /// the end past the length on a circular sequence when it runs over the
 /// origin), with the alignment whose ends they are.
-struct Stretch {
-    on: On,
-    comp: usize,
-    seq: usize,
+pub(crate) struct Stretch {
+    pub(crate) on: On,
+    pub(crate) comp: usize,
+    pub(crate) seq: usize,
     /// The alignments reaching each end: (at the start, at the end).
-    ends: (usize, usize),
-    start: u64,
-    end: u64,
+    pub(crate) ends: (usize, usize),
+    pub(crate) start: u64,
+    pub(crate) end: u64,
 }
 
 /// The stretches of event `e` to test: on its recipient's side, or both with none.
-fn stretches(matches: &[Match], e: &Event) -> Vec<Stretch> {
+pub(crate) fn stretches(matches: &[Match], e: &Event) -> Vec<Stretch> {
     let host = match e.direction.recipient {
         Some(r) => r == e.host,
         None => true,
@@ -593,7 +606,7 @@ fn extend(comps: &Compartments, x: Track, y: Track, complement: bool) -> u64 {
 
 /// The breakpoints of a stretch's two ends, moved on where the copies go on
 /// matching: (start, moved), (end, moved).
-fn breakpoints(comps: &Compartments, matches: &[Match], s: &Stretch) -> ((i64, u64), (i64, u64)) {
+pub(crate) fn breakpoints(comps: &Compartments, matches: &[Match], s: &Stretch) -> ((i64, u64), (i64, u64)) {
     let (ml, mr) = (&matches[s.ends.0], &matches[s.ends.1]);
     let left = |m: &Match| -> u64 {
         let (a, b) = (m.a, m.b);
@@ -1608,7 +1621,7 @@ pub fn gather_with(comps: &Compartments, matches: &[Match], events: &[Event], re
             p
         })
         .collect();
-    let ev = Evidence { reads: reads.clone(), k, depth, organelle_depth, junctions, support, haplotypes, seconds: t0.elapsed().as_secs_f64() };
+    let ev = Evidence { reads: reads.clone(), k, depth, organelle_depth, junctions, support, haplotypes, seconds: t0.elapsed().as_secs_f64(), spans: None };
     Ok((ev, profiles))
 }
 

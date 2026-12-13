@@ -1,0 +1,16 @@
+genome	class	transfers	found	span_right	kmer_right	span_calls_wrong	kmer_supports_wrong
+ath	all_haplotypes	50	45	36	33	too_long 3,untested 3,no_anchors 2,too_few 1	mixed:2/2 4,mixed:1/2 3,mixed:1/2,2/2 2,all_copies 2,unsupported 1
+ath	some_haplotypes	20	18	11	15	too_long 4,unclear 2,no_anchors 1	mixed:2/2 2,mixed:1/2,2/2 1
+ath	none	20	20	15	17	untested 2,too_long 2,some_copies 1	mixed 2,mixed:1/2,2/2 1
+ath	organelle	42	42	34	23	no_anchors 5,too_long 2,untested 1	all_haplotypes 8,some_copies 6,mixed 4,unsupported 1
+ath	all	132	125	96	88	too_long 11,no_anchors 8,untested 6,unclear 2,some_copies 1,too_few 1	all_haplotypes 8,mixed 6,some_copies 6,mixed:2/2 6,mixed:1/2,2/2 4,mixed:1/2 3,unsupported 2,all_copies 2
+ath_tetraploid	all_haplotypes	56	52	42	28	too_long 6,no_anchors 2,untested 2	mixed:3/4,4/4 9,mixed:4/4 5,some_haplotypes:3/4 5,all_copies 2,mixed:3/4 2,some_haplotypes:2/4,3/4 1
+ath_tetraploid	some_haplotypes	15	13	8	8	too_long 1,unclear 1,no_anchors 1,some_haplotypes:2/4 1,untested 1	some_haplotypes:1/4 1,all_haplotypes:4/4 1,some_haplotypes:1/4,2/4 1,mixed:2/4 1,unsupported 1
+ath_tetraploid	none	19	18	15	16	untested 2,some_copies 1	mixed 2
+ath_tetraploid	organelle	42	42	34	23	no_anchors 5,too_long 2,untested 1	all_haplotypes 8,some_copies 6,some_haplotypes 2,mixed 2,unsupported 1
+ath_tetraploid	all	132	125	99	75	too_long 9,no_anchors 8,untested 6,some_copies 1,unclear 1,some_haplotypes:2/4 1	mixed:3/4,4/4 9,all_haplotypes 8,some_copies 6,mixed:4/4 5,some_haplotypes:3/4 5,mixed 4,some_haplotypes 2,unsupported 2,all_copies 2,mixed:3/4 2,some_haplotypes:1/4 1,some_haplotypes:2/4,3/4 1,all_haplotypes:4/4 1,some_haplotypes:1/4,2/4 1,mixed:2/4 1
+carrot	all_haplotypes	49	47	31	33	no_anchors 12,untested 3,too_long 1	mixed:1/2,2/2 7,some_copies:2/2 2,unsupported 2,mixed:2/2 1,repeated 1,all_copies 1
+carrot	some_haplotypes	21	20	12	10	no_anchors 5,too_long 1,unclear 1,untested 1	mixed:1/2 6,mixed:2/2 1,all_copies 1,mixed:1/2,2/2 1,repeated 1
+carrot	none	20	19	12	16	no_anchors 4,untested 2,too_long 1	all_copies 3
+carrot	organelle	46	45	20	25	no_anchors 20,untested 5	some_copies 16,all_haplotypes 3,unsupported 1
+carrot	all	136	131	75	84	no_anchors 41,untested 11,too_long 3,unclear 1	some_copies 16,mixed:1/2,2/2 8,mixed:1/2 6,all_copies 5,all_haplotypes 3,unsupported 3,some_copies:2/2 2,mixed:2/2 2,repeated 2

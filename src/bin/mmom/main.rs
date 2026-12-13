@@ -158,7 +158,7 @@ struct ReadArgs {
     /// A k-mer table of the reads (FastK's or mmkt's NAME.ktab, its NAME.hist beside it if there is
     /// one; ToL's HiFi k31 tables: tol -k ID): each event's joins are tested against it, giving
     /// junctions.tsv and reads.tsv
-    #[arg(long, value_name = "TABLE", conflicts_with = "reads")]
+    #[arg(long, value_name = "TABLE")]
     kmers: Option<PathBuf>,
     /// Read files (FASTA, FASTQ, SAM, BAM or CRAM; plain or compressed) to test each event's joins
     /// against, counting only the k-mers needed; repeatable
@@ -177,19 +177,30 @@ struct ReadArgs {
     /// reads' k-mers where they show it, else 2]
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=8))]
     ploidy: Option<u32>,
+    /// With --reads (FASTA or FASTQ): also test each stretch with the reads that cross it whole,
+    /// from one flank to the other, as holding the insert or the site without it, giving spans.tsv.
+    /// With --kmers too, the k-mers come from the table and only this pass reads the files
+    #[arg(long, requires = "reads")]
+    span: bool,
 }
 
 impl ReadArgs {
-    fn reads(&self) -> Option<mmom::reads::Reads> {
+    fn reads(&self) -> mmom::Result<Option<mmom::reads::Reads>> {
+        if self.kmers.is_some() && !self.reads.is_empty() && !self.span {
+            return Err(mmom::Error::Invalid("give --kmers or --reads (both only with --span: k-mers from the table, reads across whole stretches from the files)".into()));
+        }
         let mut r = match (&self.kmers, self.reads.is_empty()) {
             (Some(t), _) => mmom::reads::Reads::table(t),
             (None, false) => mmom::reads::Reads::files(self.reads.iter().cloned()),
-            (None, true) => return None,
+            (None, true) => return Ok(None),
         };
         r.k = self.reads_k.unwrap_or(31);
         r.depth = self.depth;
         r.ploidy = self.ploidy;
-        Some(r)
+        if self.span {
+            r.span = self.reads.clone();
+        }
+        Ok(Some(r))
     }
 }
 
@@ -448,7 +459,7 @@ fn scan(a: &ScanArgs, m: &ArgMatches, saved: Option<&mmom::state::Saved>) -> mmo
     for r in &a.relatives {
         i.relatives.push(mmom::relative::Relative::parse(r)?);
     }
-    i.reads = a.reads.reads();
+    i.reads = a.reads.reads()?;
     for g in &a.graphs {
         let (n, f) = name_value(g)?;
         i.graphs.push((n, f.into()));
@@ -564,6 +575,9 @@ fn scan(a: &ScanArgs, m: &ArgMatches, saved: Option<&mmom::state::Saved>) -> mmo
     if let Some(r) = &i.reads {
         let (ev, s) = mmom::evidence(&comps, &matches, &events, r, &graphs, chains.as_deref_mut(), opts.threads)?;
         eprintln!("mmom: {}", describe_reads(&ev));
+        if let Some(sp) = &ev.spans {
+            eprintln!("mmom: {}", describe_spans(sp));
+        }
         run_reads = Some(ev);
         sidepaths = s;
     }
@@ -646,7 +660,10 @@ fn describe_sidepaths(a: &mmom::graph::Assessment) -> String {
 
 /// `mmom graph`: an organelle's graph read against its assembled sequence and the reads.
 fn graph(a: &GraphArgs) -> mmom::Result<()> {
-    let r = a.reads.reads().ok_or_else(|| mmom::Error::Invalid("give the reads: --kmers TABLE, or --reads FILE".into()))?;
+    let r = a.reads.reads()?.ok_or_else(|| mmom::Error::Invalid("give the reads: --kmers TABLE, or --reads FILE".into()))?;
+    if !r.span.is_empty() {
+        return Err(mmom::Error::Invalid("--span is for scan and reads: a graph's side pieces are read by their k-mers".into()));
+    }
     let prov = mmio::provenance!()
         .args(std::env::args_os().skip(1))
         .off(a.no_provenance)
@@ -740,6 +757,24 @@ fn graph(a: &GraphArgs) -> mmom::Result<()> {
     }
     eprintln!("mmom: wrote 3 files to {}", a.out.display());
     Ok(())
+}
+
+/// One line on the reads across whole stretches.
+fn describe_spans(sp: &mmom::spans::Spans) -> String {
+    let calls: Vec<String> = mmom::spans::SpanCall::ALL
+        .iter()
+        .map(|&c| (c, sp.spans.iter().filter(|s| s.call == c).count()))
+        .filter(|x| x.1 > 0)
+        .map(|(c, n)| format!("{n} {}", c.name()))
+        .collect();
+    format!(
+        "reads across whole stretches ({} reads, {:.1} Gb): {} stretches: {} ({:.1} s)",
+        sp.reads,
+        sp.bases as f64 / 1e9,
+        sp.spans.len(),
+        if calls.is_empty() { "none".to_string() } else { calls.join(", ") },
+        sp.seconds
+    )
 }
 
 /// One line on what the reads said.
@@ -931,15 +966,15 @@ fn relative(a: &RelativeArgs) -> mmom::Result<()> {
 /// any it had), from the state's alignments and gene calls.
 fn reads(a: &ReadsArgs) -> mmom::Result<()> {
     let r = &a.reads;
+    if r.reads()?.is_none() {
+        return Err(mmom::Error::Invalid("give the reads: --kmers TABLE, or --reads FILE".into()));
+    }
     let mut add = Vec::new();
-    match (&r.kmers, r.reads.is_empty()) {
-        (Some(t), _) => add.push(format!("--kmers={}", absolute(t)?.display())),
-        (None, false) => {
-            for f in &r.reads {
-                add.push(format!("--reads={}", absolute(f)?.display()));
-            }
-        }
-        (None, true) => return Err(mmom::Error::Invalid("give the reads: --kmers TABLE, or --reads FILE".into())),
+    if let Some(t) = &r.kmers {
+        add.push(format!("--kmers={}", absolute(t)?.display()));
+    }
+    for f in &r.reads {
+        add.push(format!("--reads={}", absolute(f)?.display()));
     }
     if let Some(k) = r.reads_k {
         add.push(format!("--reads-k={k}"));
@@ -950,8 +985,11 @@ fn reads(a: &ReadsArgs) -> mmom::Result<()> {
     if let Some(p) = r.ploidy {
         add.push(format!("--ploidy={p}"));
     }
+    if r.span {
+        add.push("--span".to_string());
+    }
     let keep = |o: &str, _: &std::path::Path| -> mmom::Result<bool> {
-        Ok(!["--kmers=", "--reads=", "--reads-k=", "--depth=", "--ploidy="].iter().any(|p| o.starts_with(p)))
+        Ok(o != "--span" && !["--kmers=", "--reads=", "--reads-k=", "--depth=", "--ploidy="].iter().any(|p| o.starts_with(p)))
     };
     rerun(&a.run, a.out.as_ref(), a.threads, a.no_provenance, &keep, &add)
 }

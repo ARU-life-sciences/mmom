@@ -296,12 +296,13 @@ and what has to be built.
         low-depth side path given a verdict from its own k-mers and its joins.],
       [Read evidence],
       [mmkt 0.3 `Table` (`count_many`), `Histogram` (`copy_depth`), `Counter::count_set_seqs` (the
-        assembly's copies) and `count_set` (reads from FASTA, FASTQ, SAM, BAM or CRAM); mmat `place`
-        for recruited reads],
+        assembly's copies) and `count_set` (reads from FASTA, FASTQ, SAM, BAM or CRAM); mmft
+        for the reads that cross whole stretches],
       [Done in stage 3 (@reads): breakpoints placed where similarity ends; junction k-mers and
         zygosity from the table's peaks; each junction k-mer's copies in the assembly by
-        compartment; with no table, only the k-mers mmom needs counted from the reads. Still to
-        build: recruiting reads that span a whole insert.],
+        compartment; with no table, only the k-mers mmom needs counted from the reads; reads that
+        cross a whole stretch placed on it with the insert or without (@spans). Still to build:
+        spanning reads for the graphs' side pieces and across repeated copies.],
       [Outputs],
       [mmat `paf`, mmft `Out` (BGZF), mm-io provenance],
       [`events.tsv`, BED per compartment, `genes.tsv`, `junctions.tsv`, `summary.tsv`.],
@@ -429,8 +430,7 @@ sampled k-mers and the variants of one in fifty of them (those one substitution 
 assembly lacks: the other haplotypes' alleles). The two tiers count alike: on planted
 reads every junction's counts are identical. `mmom reads RUN/` adds read evidence to a finished run
 from its `state.tsv`, byte for byte as `scan --kmers` would have written it. The third tier,
-recruiting the reads that span a whole insert and placing them with mmat, is deferred to after
-stage 4.
+the reads that cross a whole stretch, follows the pilot genomes' results (@spans).
 
 On planted transfers the gates hold. In `tests/reads.rs`, 20 transfers go into a random genome
 with reads at a depth of 60 over both haplotypes; 13 are on both haplotypes, 2 on one, and 5 in no
@@ -486,6 +486,69 @@ process's resident memory (up to 6.3 GB for sycamore), but LSF charged the step 
 table, counting the needed k-mers from Arabidopsis's 10.3 GB HiFi BAM took 139 s on 4 threads. It
 gave the same count at every junction (the median ratio to the table's is 1.000), a depth of 79
 against the histogram's 78, and the same call at 1,826 of 1,830 junctions.
+
+=== Reads across whole stretches <spans>
+
+The k-mers test a junction by its counts. They cannot say whether one read holds both ends and the
+insert between them, and they fail where the junction is repeated or an event's two ends
+disagree. `--span`, with `--reads` FASTA or FASTQ (`src/spans.rs`), tests each stretch an event's
+junctions bound with the reads that cross it whole, and writes `spans.tsv`; the other outputs stay
+byte for byte as they were. The anchors are the k-mers in the kilobase of flank either side, at
+least 50 bases from the breakpoint and one in eight by hash, kept where they are single-copy in
+the stretch's own compartment and their copies elsewhere bring at most half its depth. A read
+crosses the stretch if it carries two anchors or more on each side, the same way round, and
+reaches as far past them as a read with the insert would have to. One pass over the reads finds
+them. Up to 200 per stretch, chosen by a hash of their names, are compared by edit distance with
+the site as assembled and with the insert cut out, and each counts for the nearer if it is within
+30 bases plus 2.5%. From the reads with the insert, those without it and those with neither,
+against the reads expected to cross (the depth times the share of reads long enough), and
+allowing for the reads that copies elsewhere bring, a nuclear stretch is called on all or some
+haplotypes, unclear, low or absent, and an organelle stretch on all or some copies. Otherwise it
+is unsupported (no read holds it and few cross), has too few reads, is too long (over 100 kb, or
+too few reads long enough), or has no anchors. Each distinct stretch is tested once, however many
+events share it.
+
+On planted transfers (`bench/spans/`: `mmom simulate` into real assemblies, reads of 10–20 kb,
+some transfers on some haplotypes and a tenth in no read), spans get more right than the k-mers in
+Arabidopsis and fewer in carrot (@tab-spans-truth). They do better where the counts are clouded:
+inserts on all four haplotypes of a tetraploid (42 of 56 right, against 28 by k-mers), and
+organelle stretches whose flank is read from a second copy too (34 of 42 in Arabidopsis, against
+23). They never took an insert on all haplotypes for one on some, or the reverse, in 211
+transfers. They fail where no read is long enough (the 11–22 kb NUMT+MTPT chains), where no flank
+k-mer is single-copy (41 in carrot, whose second mitochondrial circle repeats part of the first),
+where the direction stage tested the donor's side, and where an event's stretch is longer than
+the copy.
+
+#figure(
+  {
+    set text(8.5pt)
+    table(
+      columns: (auto, auto, auto, auto),
+      align: (left, right, right, right), stroke: 0.4pt + luma(200),
+      table.header([*Genome*], [*Transfers*], [*Right by spans*], [*Right by k-mers*]),
+      [_A. thaliana_, diploid, depth 30], [132], [96], [88],
+      [_A. thaliana_, tetraploid, depth 60], [132], [99], [75],
+      [_D. carota_, diploid, depth 30], [136], [75], [84],
+    )
+  },
+  caption: [Planted transfers right by spans and by the k-mers at their junctions
+    (`bench/spans/results/truth.tsv`). A transfer in no read is right as `absent` by spans and
+    `unsupported` by k-mers.],
+) <tab-spans-truth>
+
+On nineteen of the pilot genomes' own HiFi reads (one core each; Ranunculus is still running),
+spans give a call on haplotypes for 52,797 of 70,850 nuclear stretches (75%): 47,024 on all,
+3,020 on some, 2,744 unclear and 9 low or absent. 17,503 have no anchors. Spans settle 18,594
+of the 19,577 stretches whose two ends the k-mers call differently and 4,434 of the 19,879 the
+k-mers call repeated, and agree with 97% of the k-mers' `all_haplotypes`. They put on all
+haplotypes 4,975 of the 7,541 stretches where the k-mers see the insert on only some, the error
+the k-mers made in the tetraploid simulation. Of 48,548 organelle stretches, 91% are on all
+copies. The step takes 5 minutes (Arabidopsis, 14 Gb of reads) to 2.3 hours (Deschampsia, 369
+Gb) on one core, and LSF charged it under 4 GB.
+
+Two kinds of place are left to this tier. Stretches without anchors, mostly in repeats, need reads
+placed across repeated copies, its last step. The graphs' 300 side pieces that k-mers cannot test
+(@chains) come next. Reads from SAM, BAM or CRAM wait on a streaming reader in mmkt.
 
 == Chains and graphs <chains>
 
@@ -654,11 +717,12 @@ Agreement with another tool is not accuracy, so the gates are set on truth.
       [2], [Genes and direction: mmhm with OatkDB, a metazoan gene set built in OatkDB's form, the rules, `mmom simulate`, the planted-truth gates.],
       [Recall and direction accuracy reported by bin on planted events; known cases right.],
       [3], [Read evidence: tables, then reads without a table, then spanning reads.],
-      [Done but for spanning reads (@reads): planted events missing from the reads come back
-        unsupported, zygosity matches the simulation.],
+      [Done but for spanning reads across repeats (@reads, @spans): planted events missing from
+        the reads come back unsupported, zygosity matches the simulation; spanning reads call more
+        planted transfers right than k-mers in two of three genomes.],
       [4], [Chains and graphs: the junction test, gfatk isoforms, side-path flags.],
       [Done (@chains): planted isoform chains found and directed; the 18 graphs' 491 side pieces
-        get a verdict. Spanning reads, for the 300 pieces k-mers cannot test, wait with stage 3's.],
+        get a verdict. Spanning reads for the 300 pieces k-mers cannot test come next.],
       [5], [Scale and release: 731 plants and 2,000+ animals as LSF arrays; crates.io, GitHub, bioconda.],
       [Every genome done; per-genome CPU within the target.],
       [6], [`mmom compare`: presence and absence across relatives; dating on the tree.],
