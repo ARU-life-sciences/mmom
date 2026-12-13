@@ -1,0 +1,11 @@
+call	nuclear_ends	in_ge5	in_1to5	in_lt1	share_ge5
+all_haplotypes	55313	54511	376	426	0.986
+repeated	50857	50668	61	128	0.996
+some_region	20112	20015	46	51	0.995
+some_insert	16886	16523	127	236	0.979
+excess_copies	9509	9382	28	99	0.987
+unclear	5195	5090	41	64	0.980
+false_duplication	692	678	2	12	0.980
+low	686	676	5	5	0.985
+no_join	177	26	4	147	0.147
+unsupported	11	11	0	0	1.000
