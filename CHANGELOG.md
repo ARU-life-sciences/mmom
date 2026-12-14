@@ -17,6 +17,16 @@
   own, which `sidepaths.tsv` can only call `shared`. Walk anchors may be repeated (up to 8 copies in
   the assembled sequence), since a read crosses only from one flank to the other at the walk's
   length.
+- Reads across stretches with repeated flanks: a side's anchors must leave a read two whatever one
+  base of it differs from the assembly (packed anchors had left only the assembled haplotype's
+  reads, and a NUMT on one haplotype was called on both). Where a side has too few in its kilobase,
+  its anchors are looked for again within 5 kb: single-copy ones where there are enough, else ones
+  up to 8 times in the compartment (with both sides repeated, a read crosses only at the site's
+  length or its length without the stretch). Where a side is repeated, the site's copies are read
+  together, counted from the k-mers across it or from the reads crossing (diverged paralogues are
+  crossed and placed too). `spans.tsv` gains `anchoring` (`near`, `far`, `repeated`, `copies`) and
+  `copies` (`H/C`: the copies holding the stretch as assembled, and all), and a stretch read over C
+  copies has its haplotypes counted over the ploidy times C.
 - `mmom simulate --site-changes N`: each insertion also deletes 1 to N host bases at its site or
   duplicates the 1 to N bases before it, or neither; haplotypes without the copy have the site as it
   was, and `truth.tsv` gains a `site` column.

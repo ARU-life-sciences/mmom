@@ -843,23 +843,27 @@ pub fn junctions(w: &mut dyn Write, c: &Compartments, evs: &[Event], ev: &crate:
 /// `spans.tsv`: one row per tested stretch ([`crate::spans`]): the event, the
 /// side (`host`, or `other` for a piece in the other compartment), its
 /// compartment and sequence, the left and right breakpoints (as in
-/// `junctions.tsv`) and the bases between, the single-copy anchors found on
-/// each side, the reads expected to cross the stretch with it on every copy
-/// and those found crossing, those placed (at most 200) and of them those
-/// holding the insert, the site without it, or neither, the share holding
-/// it, the depth the expectation is made against and the depth its
-/// anchors' copies in other compartments bring (their reads cross it too),
-/// the call and the haplotypes holding the insert (`M/P`).
+/// `junctions.tsv`) and the bases between, the anchors found on each side and
+/// how (`near`: single-copy within 1 kb; `far`: single-copy within 5 kb;
+/// `repeated`: repeated on one side; `copies`: on both, the site's copies
+/// read together), the site's copies holding the stretch and all read
+/// together (`1/1` unless a side is repeated), the reads expected to cross
+/// the stretch with it on every copy and those found crossing, those placed
+/// (at most 200) and of them those holding the insert, the site without it,
+/// or neither, the share holding it, the depth the expectation is made
+/// against and the depth its anchors' copies in other compartments bring
+/// (their reads cross it too), the call and the haplotypes holding the insert
+/// (`M/P`, P the ploidy times the copies).
 pub fn spans(w: &mut dyn Write, c: &Compartments, evs: &[Event], sp: &crate::spans::Spans) -> std::io::Result<()> {
     writeln!(
         w,
-        "event\tside\tcomp\tseq\tstart\tend\tlength\tanchors_left\tanchors_right\texpected\tcrossing\tplaced\twith\twithout\tother\tshare\tdepth\telsewhere\tcall\thaplotypes"
+        "event\tside\tcomp\tseq\tstart\tend\tlength\tanchors_left\tanchors_right\tanchoring\tcopies\texpected\tcrossing\tplaced\twith\twithout\tother\tshare\tdepth\telsewhere\tcall\thaplotypes"
     )?;
     for s in &sp.spans {
         let placed = s.placed();
         writeln!(
             w,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.1}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.1}\t{:.1}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}/{}\t{:.1}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.1}\t{:.1}\t{}\t{}",
             evs[s.event].id,
             s.on.name(),
             c.list[s.comp].name,
@@ -869,6 +873,9 @@ pub fn spans(w: &mut dyn Write, c: &Compartments, evs: &[Event], sp: &crate::spa
             s.length,
             s.anchors[0],
             s.anchors[1],
+            s.anchoring.name(),
+            s.copies.0,
+            s.copies.1,
             s.expected,
             s.crossing,
             placed,
@@ -879,7 +886,7 @@ pub fn spans(w: &mut dyn Write, c: &Compartments, evs: &[Event], sp: &crate::spa
             s.depth,
             s.elsewhere,
             s.call.name(),
-            s.haplotypes.map_or("-".to_string(), |m| format!("{m}/{}", sp.ploidy)),
+            s.haplotypes.map_or("-".to_string(), |m| format!("{m}/{}", sp.ploidy * s.copies.1)),
         )?;
     }
     Ok(())

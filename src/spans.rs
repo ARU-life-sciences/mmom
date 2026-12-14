@@ -44,6 +44,30 @@
 //! stretch inside a larger one no molecule has, a misassembly), and those
 //! crossing came from a copy elsewhere.
 //!
+//! A side's anchors must leave a read [`MIN_ANCHORS`] whatever one base of
+//! it differs from the assembly ([`spared`]): anchors packed together beside a
+//! repeat would be lost together from the reads of a haplotype differing
+//! there, and the reads left would be those of the haplotype assembled. Where
+//! a side holds too few single-copy anchors so within [`ANCHOR`] bases (a repeat beside the
+//! stretch, an organelle's repeats such as the plastid's inverted repeat),
+//! the stretch's anchors are looked for
+//! again within [`FAR`] bases ([`Anchoring`]): on each side, single-copy ones
+//! where there are enough, reads then having to reach farther (fewer do, and
+//! the expectation follows the anchors), or else ones up to [`MAX_COPIES`]
+//! times in the compartment. A read crosses a site with repeated anchors
+//! between the last left anchor before a right one, as across a walk. With
+//! one side single-copy the site is one place still. With both sides
+//! repeated a read crosses only at the site's length, or at its length
+//! without the stretch, and the reads cross each copy of the site, the copies
+//! being tested together: those holding the stretch as assembled, and those
+//! without it, are counted from the k-mers across its breakpoints and across
+//! the site without it ([`Span::copies`]), and the call weighs the share of
+//! reads holding it against theirs ([`call`]). Paralogues too
+//! diverged to share a k-mer across the site are crossed and placed all the
+//! same (those placed as neither then count as lacking the stretch), so
+//! wherever a side is repeated, one side single-copy too, the copies are
+//! as many as the reads crossing bring reads for where that is more.
+//!
 //! An organelle graph's shared side paths (pieces with no k-mer of their
 //! own, which k-mers cannot test) are tested in the same pass. Each walk
 //! from a segment at the graph's depth through such a piece into another
@@ -73,6 +97,9 @@ use crate::{Compartments, Error, Event, Match, Result};
 
 /// Bases of flank on each side searched for anchors.
 pub const ANCHOR: u64 = 1000;
+/// Bases of flank on each side searched again where [`ANCHOR`]'s hold too
+/// few anchors on a side ([`Anchoring`]).
+pub const FAR: u64 = 5000;
 /// Bases next to each breakpoint that no anchor touches.
 pub const GAP: u64 = 50;
 /// One k-mer in this many is an anchor (by its hash).
@@ -98,6 +125,10 @@ pub const TOLERANCE: f64 = 0.025;
 /// a read crosses a walk only from one flank to the other at the walk's
 /// length; past this, a simple repeat a read holds anywhere.
 pub const WALK_COPIES: u32 = 8;
+/// A stretch's anchor may be in its compartment this many times where a side
+/// holds too few single-copy ones within [`FAR`] ([`Anchoring::Repeated`],
+/// [`Anchoring::Copies`]); past this, a simple repeat a read holds anywhere.
+pub const MAX_COPIES: u32 = 8;
 /// Bases of [`TOLERANCE`]'s allowance whatever the length: the bases an
 /// insertion deleted or duplicated at its site, which the site without the
 /// insert has as it was (up to about 20).
@@ -145,8 +176,9 @@ pub enum SpanCall {
     Unsupported,
     /// The stretch is too long for the reads to cross often enough.
     TooLong,
-    /// Under [`MIN_ANCHORS`] single-copy anchors on a side (repeats, a
-    /// sequence end, a run of N).
+    /// Too few anchors on a side within [`FAR`], single-copy or repeated up
+    /// to [`MAX_COPIES`] times, to leave a read [`MIN_ANCHORS`] whatever one
+    /// base of it differs (a long repeat, a sequence end, a run of N).
     NoAnchors,
 }
 
@@ -184,6 +216,34 @@ impl SpanCall {
     ];
 }
 
+/// How a stretch's anchors were found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
+pub enum Anchoring {
+    /// Single-copy, within [`ANCHOR`] bases of the stretch on each side.
+    Near,
+    /// Single-copy, within [`FAR`] bases on each side.
+    Far,
+    /// Repeated (up to [`MAX_COPIES`] times in the compartment) on one side,
+    /// single-copy on the other: one place still.
+    Repeated,
+    /// Repeated on both sides: the site's copies, read together
+    /// ([`Span::copies`]).
+    Copies,
+}
+
+impl Anchoring {
+    /// The name in `spans.tsv`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Anchoring::Near => "near",
+            Anchoring::Far => "far",
+            Anchoring::Repeated => "repeated",
+            Anchoring::Copies => "copies",
+        }
+    }
+}
+
 /// One tested stretch and what the reads across it say.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -203,10 +263,13 @@ pub struct Span {
     pub end: u64,
     /// Bases between them: the insert.
     pub length: u64,
-    /// Single-copy anchors on each side (left, right).
+    /// Anchors on each side (left, right).
     pub anchors: [usize; 2],
+    /// How they were found.
+    pub anchoring: Anchoring,
     /// Reads expected to cross the stretch with it on every copy: the depth
-    /// times the share of read bases in reads long enough.
+    /// (times the site's copies) times the share of read bases in reads long
+    /// enough to reach its anchors.
     pub expected: f64,
     /// Reads found crossing.
     pub crossing: u64,
@@ -224,10 +287,19 @@ pub struct Span {
     /// Those reads cross it too, as the copy elsewhere has it, so the share
     /// holding an insert on every copy here is `depth / (depth + elsewhere)`.
     pub elsewhere: f64,
+    /// The site's copies in its compartment read together, as (those holding
+    /// the stretch as assembled, all): (1, 1) unless a side's anchors are
+    /// repeated. With both repeated ([`Anchoring::Copies`]) the copies are
+    /// those of the k-mers across its breakpoints and of the k-mer across the
+    /// site without it; with either, all are at least as many as the reads
+    /// crossing bring reads for (to [`MAX_COPIES`]), from [`MIN_READS`]
+    /// expected of one copy and crossing.
+    pub copies: (u32, u32),
     /// What the reads say.
     pub call: SpanCall,
     /// For [`SpanCall::AllHaplotypes`] and [`SpanCall::SomeHaplotypes`], the
-    /// haplotypes holding the insert, of the ploidy.
+    /// haplotypes holding the insert, of the ploidy (of the ploidy times the
+    /// site's copies where several are read together).
     pub haplotypes: Option<u32>,
 }
 
@@ -401,18 +473,22 @@ pub fn walk_call(middle: u64, anchors: [usize; 2], crossing: u64, with: u32, wit
     (call, depth)
 }
 
-/// What the reads across a stretch say (see [`SpanCall`]): `crossing` the
+/// What the reads across a stretch say (see [`SpanCall`]): `spared` its
+/// anchors on each side a read keeps whatever one base differs, `crossing` the
 /// reads found crossing it, `with`, `without` and `other` those placed;
 /// `expected` the reads expected to cross it with it on every copy; `full`
 /// the share of reads holding it then (under 1 where copies elsewhere bring
 /// reads of their own, [`Span::elsewhere`]); `ploidy` the nucleus's copies
-/// of each place.
+/// of each place; `copies` the site's copies read together, those holding
+/// the stretch and all ([`Span::copies`]): the haplotypes are counted over
+/// the ploidy times all of them, and it is on all the haplotypes when on as
+/// many as the copies holding it as assembled have.
 #[allow(clippy::too_many_arguments)]
-pub fn call(nuclear: bool, length: u64, anchors: [usize; 2], crossing: u64, with: u32, without: u32, other: u32, expected: f64, full: f64, ploidy: u32) -> (SpanCall, Option<u32>) {
+pub fn call(nuclear: bool, length: u64, spared: [usize; 2], crossing: u64, with: u32, without: u32, other: u32, expected: f64, full: f64, ploidy: u32, copies: (u32, u32)) -> (SpanCall, Option<u32>) {
     if length > MAX_INSERT {
         return (SpanCall::TooLong, None);
     }
-    if anchors.iter().any(|&a| a < MIN_ANCHORS) {
+    if spared.iter().any(|&a| a < MIN_ANCHORS) {
         return (SpanCall::NoAnchors, None);
     }
     let placed = with + without + other;
@@ -426,19 +502,22 @@ pub fn call(nuclear: bool, length: u64, anchors: [usize; 2], crossing: u64, with
     if with == 0 {
         return (SpanCall::Absent, None);
     }
-    if 2 * other > placed {
+    let (holding, all) = (copies.0.max(1), copies.1.max(copies.0).max(1));
+    // reads holding neither, where the site's copies are read together, are
+    // those of copies too diverged to place: they lack it as assembled
+    if 2 * other > placed && all == 1 {
         return (SpanCall::Unclear, None);
     }
     let share = (with as f64 / placed as f64 / full.clamp(0.5, 1.0)).min(1.0);
     if !nuclear {
-        return (if share >= 0.75 { SpanCall::AllCopies } else { SpanCall::SomeCopies }, None);
+        return (if share >= 0.75 * holding as f64 / all as f64 { SpanCall::AllCopies } else { SpanCall::SomeCopies }, None);
     }
-    let p = ploidy.max(1);
+    let p = ploidy.max(1) * all;
     if share < 0.5 / p as f64 {
         return (SpanCall::Low, None);
     }
     match reads::haplotypes_of(share, p) {
-        Some(m) if m >= p => (SpanCall::AllHaplotypes, Some(p)),
+        Some(m) if m >= ploidy.max(1) * holding => (SpanCall::AllHaplotypes, Some(ploidy.max(1) * holding)),
         Some(m) => (SpanCall::SomeHaplotypes, Some(m)),
         None => (SpanCall::Unclear, None),
     }
@@ -559,9 +638,12 @@ fn kmer_at(bases: &[u8], s: usize, k: usize) -> Option<(u128, bool)> {
 struct Site {
     span: Span,
     nuclear: bool,
-    /// Two-bit codes from [`ANCHOR`] before the left breakpoint to as far
+    /// Two-bit codes from `flank` bases before the left breakpoint to as far
     /// past the right one; empty for a stretch not looked at.
     bases: Vec<u8>,
+    /// Bases of flank either side in `bases`: [`ANCHOR`], or [`FAR`] where
+    /// its anchors were looked for again.
+    flank: usize,
     /// The insert's length.
     len: usize,
     /// The first site of the same stretch (itself for the first): several
@@ -576,6 +658,19 @@ struct Site {
     /// A read crosses one only from one flank to the other at the walk's
     /// length, or at its length without the middle.
     own: bool,
+    /// A stretch with a side's anchors repeated ([`Anchoring::Repeated`],
+    /// [`Anchoring::Copies`]): a read crosses it between the last left anchor
+    /// before a right one, as it crosses a walk, and with both sides repeated
+    /// only at its length or its length without the stretch.
+    repeated: bool,
+    /// Its anchors on each side a read keeps whatever one base of it differs
+    /// ([`spared`]; [`MIN_ANCHORS`] needed, as a walk needs [`MIN_ANCHORS`]
+    /// anchors).
+    spared: [usize; 2],
+    /// Where its anchors were looked for again, the bases past each
+    /// breakpoint a read must reach to hold [`MIN_ANCHORS`] of them (else as
+    /// for anchors from [`GAP`] on, one in [`EVERY`]).
+    reach: Option<[u64; 2]>,
 }
 
 /// A site, and the bases to fetch for it (none for a stretch not looked at).
@@ -605,6 +700,7 @@ fn sites(comps: &Compartments, matches: &[Match], events: &[Event]) -> Vec<Site>
                     end: at(rp),
                     length: len as u64,
                     anchors: [0, 0],
+                    anchoring: Anchoring::Near,
                     expected: 0.0,
                     crossing: 0,
                     with: 0,
@@ -612,10 +708,22 @@ fn sites(comps: &Compartments, matches: &[Match], events: &[Event]) -> Vec<Site>
                     other: 0,
                     depth: 0.0,
                     elsewhere: 0.0,
+                    copies: (1, 1),
                     call: SpanCall::NoAnchors,
                     haplotypes: None,
                 };
-                let site = Site { span, nuclear: comps.list[s.comp].is_nuclear(), bases: Vec::new(), len: len as usize, first: 0, own: false };
+                let site = Site {
+                    span,
+                    nuclear: comps.list[s.comp].is_nuclear(),
+                    bases: Vec::new(),
+                    flank: ANCHOR as usize,
+                    len: len as usize,
+                    first: 0,
+                    own: false,
+                    repeated: false,
+                    reach: None,
+                    spared: [0, 0],
+                };
                 out.push((site, look.then_some((lp - a, rp + a))));
             }
             out
@@ -736,12 +844,14 @@ impl Pass<'_> {
             }
         }
         let (n, k) = (seq.len(), self.k);
-        if self.sites[g[0].site as usize].own {
+        let site = &self.sites[g[0].site as usize];
+        if site.own || site.repeated {
             // a walk's flanks can each be in a read twice, where the
             // molecule is a circle shorter than the read (two copies of a
             // repeat close together, a piece joining one's end to the
-            // other's start): the read crosses between the last left anchor
-            // before a right one and that right one
+            // other's start), and a repeated anchor of a stretch's in a read
+            // holding two of its copies: the read crosses between the last
+            // left anchor before a right one and that right one
             let at = |h: &Hit| if way { h.pos as usize } else { n - k - h.pos as usize };
             let mut v: Vec<Hit> = g.iter().filter(|h| h.same == way).copied().collect();
             v.sort_unstable_by_key(|h| (at(h), h.right, h.off));
@@ -761,12 +871,14 @@ impl Pass<'_> {
         }
         let site = l.site as usize;
         // a walk's flanks can lie in one molecule far apart (two places a
-        // read's length apart): a read whose bases between its anchors are
-        // as long as neither the walk's nor those with its middle cut out
-        // holds another arrangement, and does not cross it
+        // read's length apart), and so can a stretch's anchors where both
+        // sides are repeated: a read whose bases between its anchors are as
+        // long as neither the site's nor those with its middle cut out holds
+        // another arrangement, and does not cross it (a stretch with one side
+        // single-copy is read at its one place, whatever lies between)
         let s = &self.sites[site];
         let (ours, theirs) = (r.off as usize + k - l.off as usize, pr + k - pl);
-        if s.own {
+        if s.own || s.span.anchoring == Anchoring::Copies {
             let most = SLACK as usize + (TOLERANCE * ours as f64) as usize;
             if theirs.abs_diff(ours) > most && theirs.abs_diff(ours - s.len) > most {
                 return;
@@ -811,7 +923,7 @@ impl Pass<'_> {
     /// bases) hold the insert, the site without it, or neither.
     fn place(&self, site: usize, part: &[u8], from: usize, to: usize) -> u8 {
         let s = &self.sites[site];
-        let a = ANCHOR as usize;
+        let a = s.flank;
         let with = &s.bases[from..to];
         let mut without = Vec::with_capacity(to - from - s.len);
         without.extend_from_slice(&s.bases[from..a]);
@@ -868,25 +980,29 @@ struct Passed {
 /// ([`Graph::masked`]), each circular or not.
 type Masked = (usize, mmat::Genome, Vec<bool>);
 
-/// Picks each site's anchors (its `span.anchors` and `span.elsewhere`) and
-/// reads `paths` once, finding the reads that cross each site. A stretch's
-/// anchors are judged by their copies in `genomes` (the compartments, in
-/// order, each read at `depth`); a walk's must be once in its own flanks,
-/// not in its middle, and at most [`WALK_COPIES`] times in its compartment's
-/// `masked` sequences ([`Site::own`]).
-#[allow(clippy::too_many_arguments)]
-fn pass(
-    pool: &rayon::ThreadPool,
-    sites: &mut [Site],
-    genomes: &[(&mmat::Genome, &[bool])],
-    depth: &[f64],
-    masked: &[Masked],
-    k: usize,
-    paths: &[PathBuf],
-    threads: usize,
-) -> Result<Passed> {
-    // the anchors' kind of k-mer in each site's flanks, and in a walk's middle (which rules them out)
-    let a = ANCHOR as usize;
+/// Anchor candidates, (code, anchor), and a walk's middle's k-mers, (code,
+/// site).
+/// The anchors at `offs` (one side's, in any order) a read keeps whatever
+/// one base of it differs from the assembly: all but the most that share a
+/// base (those starting within k of each other).
+fn spared(offs: &mut [u32], k: usize) -> usize {
+    offs.sort_unstable();
+    let (mut most, mut j) = (0, 0);
+    for i in 0..offs.len() {
+        while offs[i] - offs[j] >= k as u32 {
+            j += 1;
+        }
+        most = most.max(i + 1 - j);
+    }
+    offs.len() - most
+}
+
+type Candidates = (Vec<(u128, Anchor)>, Vec<(u128, u32)>);
+
+/// The anchors' kind of k-mer in each site's flanks (of the sites marked in
+/// `only`, if given), at least [`GAP`] bases from the breakpoints, and in a
+/// walk's middle (which rules them out).
+fn candidates(pool: &rayon::ThreadPool, sites: &[Site], k: usize, only: Option<&[bool]>) -> Candidates {
     type PerSite = (Vec<Vec<(u128, Anchor)>>, Vec<Vec<(u128, u32)>>);
     let (cand, middle): PerSite = pool.install(|| {
         sites
@@ -894,8 +1010,8 @@ fn pass(
             .enumerate()
             .map(|(i, s)| {
                 let (mut v, mut m) = (Vec::new(), Vec::new());
-                if !s.bases.is_empty() {
-                    let gap = GAP as usize;
+                if !s.bases.is_empty() && only.is_none_or(|o| o[i]) {
+                    let (a, gap) = (s.flank, GAP as usize);
                     let left = 0..=a - gap - k;
                     let right = a + s.len + gap..=2 * a + s.len - k;
                     for (side, range) in [(false, left), (true, right)] {
@@ -917,21 +1033,51 @@ fn pass(
             })
             .unzip()
     });
-    let mut cand: Vec<(u128, Anchor)> = cand.into_iter().flatten().collect();
-    let mut middle: Vec<(u128, u32)> = middle.into_iter().flatten().collect();
+    (cand.into_iter().flatten().collect(), middle.into_iter().flatten().collect())
+}
+
+/// The distinct codes of the stretches' anchor candidates (`cand` sorted by
+/// code; walks' left out) and their copies in each compartment of `genomes`
+/// (code `i`'s in compartment `c` at `i * genomes.len() + c`).
+fn stretch_copies(cand: &[(u128, Anchor)], sites: &[Site], genomes: &[(&mmat::Genome, &[bool])], k: usize, threads: usize) -> Result<(Vec<u128>, Vec<u32>)> {
+    let mut keys: Vec<u128> = cand.iter().filter(|x| !sites[x.1.site as usize].own).map(|x| x.0).collect();
+    keys.dedup();
+    let copies = if keys.is_empty() { Vec::new() } else { reads::genome_counts(genomes, &keys, k, threads)? };
+    Ok((keys, copies))
+}
+
+/// Picks each site's anchors (its `span.anchors` and `span.elsewhere`) and
+/// reads `paths` once, finding the reads that cross each site. A stretch's
+/// anchors are judged by their copies in `genomes` (the compartments, in
+/// order, each read at `depth`); a walk's must be once in its own flanks,
+/// not in its middle, and at most [`WALK_COPIES`] times in its compartment's
+/// `masked` sequences ([`Site::own`]).
+#[allow(clippy::too_many_arguments)]
+fn pass(
+    pool: &rayon::ThreadPool,
+    sites: &mut [Site],
+    genomes: &[(&mmat::Genome, &[bool])],
+    depth: &[f64],
+    masked: &[Masked],
+    k: usize,
+    paths: &[PathBuf],
+    threads: usize,
+) -> Result<Passed> {
+    // the anchors' kind of k-mer in each site's flanks, and in a walk's middle (which rules them out)
+    let (mut cand, mut middle) = candidates(pool, sites, k, None);
     middle.sort_unstable();
     pool.install(|| cand.par_sort_unstable_by_key(|x| (x.0, x.1.site)));
     // the stretches' anchor k-mers' copies in the assembly
-    let mut keys: Vec<u128> = cand.iter().filter(|x| !sites[x.1.site as usize].own).map(|x| x.0).collect();
-    keys.dedup();
+    let (keys, copies) = stretch_copies(&cand, sites, genomes, k, threads)?;
     let nc = genomes.len();
-    let copies = if keys.is_empty() { Vec::new() } else { reads::genome_counts(genomes, &keys, k, threads)? };
-    // a stretch's anchor's reads from elsewhere, if it is one
-    let anchor = |x: u128, c: usize| -> Option<f64> {
+    // a stretch's anchor, if it may be one with at most `most` copies in its
+    // compartment: those copies, and the depth of the reads its copies
+    // elsewhere bring, per copy here
+    let anchor = |keys: &[u128], copies: &[u32], x: u128, c: usize, most: u32| -> Option<(u32, f64)> {
         let i = keys.binary_search(&x).ok()?;
         let n = &copies[i * nc..(i + 1) * nc];
         let elsewhere: f64 = n.iter().enumerate().filter(|&(d, _)| d != c).map(|(d, &m)| m as f64 * depth[d]).sum();
-        (n[c] == 1 && elsewhere <= ELSEWHERE * depth[c]).then_some(elsewhere)
+        ((1..=most).contains(&n[c]) && elsewhere <= ELSEWHERE * n[c] as f64 * depth[c]).then_some((n[c], elsewhere / n[c] as f64))
     };
     // the walks' anchor k-mers' copies in their compartments' masked sequences
     let mut own: Vec<(usize, Vec<u128>, Vec<u32>)> = Vec::new();
@@ -952,19 +1098,124 @@ fn pass(
             let twice = |j: usize| cand.get(j).is_some_and(|y| y.0 == *x && y.1.site == an.site);
             !twice(i + 1) && (i == 0 || !twice(i - 1)) && middle.binary_search(&(*x, an.site)).is_err() && few(*x, sites[site].span.comp)
         } else {
-            anchor(*x, sites[site].span.comp).map(|e| from[site] += e).is_some()
+            anchor(&keys, &copies, *x, sites[site].span.comp, 1).map(|(_, e)| from[site] += e).is_some()
         };
     }
     let mut cand: Vec<(u128, Anchor)> = cand.into_iter().zip(keep).filter(|x| x.1).map(|x| x.0).collect();
+    let mut offs: Vec<[Vec<u32>; 2]> = vec![[Vec::new(), Vec::new()]; sites.len()];
     for (_, an) in &cand {
         sites[an.site as usize].span.anchors[an.right as usize] += 1;
+        offs[an.site as usize][an.right as usize].push(an.off);
+    }
+    for (s, o) in sites.iter_mut().zip(offs.iter_mut()) {
+        s.spared = [spared(&mut o[0], k), spared(&mut o[1], k)];
+    }
+    drop(offs);
+    // stretches short of single-copy anchors on a side (as a read would keep
+    // them whatever one base differs), looked at again within FAR:
+    // single-copy anchors on a side where there are enough, else ones
+    // repeated up to MAX_COPIES times
+    let again: Vec<bool> = sites.iter().map(|s| !s.own && !s.bases.is_empty() && s.spared.iter().any(|&n| n < MIN_ANCHORS)).collect();
+    if again.contains(&true) {
+        cand.retain(|x| !again[x.1.site as usize]);
+        let far = FAR as i64;
+        let fetched: Vec<(usize, Vec<u8>)> = pool.install(|| {
+            sites
+                .par_iter()
+                .enumerate()
+                .filter(|&(i, _)| again[i])
+                .map(|(i, s)| {
+                    let (genome, circular) = genomes[s.span.comp];
+                    let lp = s.span.start as i64;
+                    (i, reads::fetch_seq(genome, circular[s.span.seq], s.span.seq, lp - far, lp + s.len as i64 + far))
+                })
+                .collect()
+        });
+        for (i, bases) in fetched {
+            let s = &mut sites[i];
+            (s.bases, s.flank, s.span.anchors, s.spared) = (bases, FAR as usize, [0, 0], [0, 0]);
+            from[i] = 0.0;
+        }
+        let (mut more, _) = candidates(pool, sites, k, Some(&again));
+        pool.install(|| more.par_sort_unstable_by_key(|x| (x.0, x.1.site)));
+        let (keys, copies) = stretch_copies(&more, sites, genomes, k, threads)?;
+        let found: Vec<Option<(u32, f64)>> = more.iter().map(|(x, an)| anchor(&keys, &copies, *x, sites[an.site as usize].span.comp, MAX_COPIES)).collect();
+        let mut single: HashMap<usize, [Vec<u32>; 2]> = HashMap::new();
+        for ((_, an), f) in more.iter().zip(&found) {
+            if matches!(f, Some((1, _))) {
+                single.entry(an.site as usize).or_default()[an.right as usize].push(an.off);
+            }
+        }
+        let single: HashMap<usize, [usize; 2]> = single.into_iter().map(|(i, [mut l, mut r])| (i, [spared(&mut l, k), spared(&mut r, k)])).collect();
+        let single_spared = |i: usize| single.get(&i).copied().unwrap_or([0, 0]);
+        let mut offs: HashMap<usize, [Vec<u32>; 2]> = HashMap::new();
+        for ((x, an), f) in more.iter().zip(&found) {
+            let (site, side) = (an.site as usize, an.right as usize);
+            let Some((n, e)) = *f else { continue };
+            if n > 1 && single_spared(site)[side] >= MIN_ANCHORS {
+                continue;
+            }
+            sites[site].span.anchors[side] += 1;
+            from[site] += e;
+            offs.entry(site).or_default()[side].push(an.off);
+            cand.push((*x, *an));
+        }
+        for (i, s) in sites.iter_mut().enumerate().filter(|(i, _)| again[*i]) {
+            let rep = single_spared(i).map(|n| n < MIN_ANCHORS);
+            s.repeated = rep[0] || rep[1];
+            s.span.anchoring = match rep {
+                [false, false] => Anchoring::Far,
+                [true, true] => Anchoring::Copies,
+                _ => Anchoring::Repeated,
+            };
+        }
+        // how far past each breakpoint a read must reach to hold MIN_ANCHORS
+        // anchors: to the far end of the MIN_ANCHORS-th nearest
+        for (i, [mut left, mut right]) in offs {
+            let s = &mut sites[i];
+            s.spared = [spared(&mut left, k), spared(&mut right, k)];
+            left.sort_unstable_by(|a, b| b.cmp(a));
+            right.sort_unstable();
+            if let (Some(&l), Some(&r)) = (left.get(MIN_ANCHORS - 1), right.get(MIN_ANCHORS - 1)) {
+                s.reach = Some([(s.flank - l as usize) as u64, (r as usize + k - s.flank - s.len) as u64]);
+            }
+        }
+        pool.install(|| cand.par_sort_unstable_by_key(|x| (x.0, x.1.site)));
     }
     for (s, e) in sites.iter_mut().zip(from) {
         let n = s.span.anchors[0] + s.span.anchors[1];
         s.span.elsewhere = if n > 0 { e / n as f64 } else { 0.0 };
     }
+    // the copies of a site read together: those of the k-mers across the
+    // stretch's breakpoints (holding it), and of the k-mer across the site
+    // without it
+    let together: Vec<usize> = (0..sites.len()).filter(|&i| sites[i].span.anchoring == Anchoring::Copies && sites[i].spared.iter().all(|&n| n >= MIN_ANCHORS)).collect();
+    if !together.is_empty() {
+        let h = k / 2;
+        let joins: Vec<[Option<u128>; 3]> = together
+            .iter()
+            .map(|&i| {
+                let s = &sites[i];
+                let (a, len) = (s.flank, s.len);
+                let mut cut = s.bases[a - h..a].to_vec();
+                cut.extend_from_slice(&s.bases[a + len..a + len + k - h]);
+                [kmer_at(&s.bases, a - h, k), kmer_at(&s.bases, a + len - h, k), kmer_at(&cut, 0, k)].map(|x| x.map(|x| x.0))
+            })
+            .collect();
+        let mut keys: Vec<u128> = joins.iter().flatten().flatten().copied().collect();
+        keys.sort_unstable();
+        keys.dedup();
+        let n = reads::genome_counts(genomes, &keys, k, threads)?;
+        for (&i, j) in together.iter().zip(&joins) {
+            let c = sites[i].span.comp;
+            let count = |x: Option<u128>| x.and_then(|x| keys.binary_search(&x).ok()).map(|x| n[x * nc + c]);
+            let with = count(j[0]).into_iter().chain(count(j[1])).min().unwrap_or(1).clamp(1, MAX_COPIES);
+            let without = count(j[2]).unwrap_or(0);
+            sites[i].span.copies = (with, (with + without).min(MAX_COPIES));
+        }
+    }
     // only sites with anchors enough on both sides are looked for
-    let looked = |s: &Site| !s.bases.is_empty() && s.span.anchors.iter().all(|&n| n >= MIN_ANCHORS);
+    let looked = |s: &Site| !s.bases.is_empty() && if s.own { s.span.anchors.iter().all(|&n| n >= MIN_ANCHORS) } else { s.spared.iter().all(|&n| n >= MIN_ANCHORS) };
     cand.retain(|x| looked(&sites[x.1.site as usize]));
     let mut table = HashMap::with_capacity_and_hasher(cand.len(), BuildHasherDefault::<KmerHasher>::default());
     let mut i = 0;
@@ -1090,6 +1341,7 @@ fn walk_sites(g: &Graph, assessed: &Assessment, first: usize) -> (Vec<Site>, Vec
                 end: 0,
                 length: len as u64,
                 anchors: [0, 0],
+                anchoring: Anchoring::Near,
                 expected: 0.0,
                 crossing: 0,
                 with: 0,
@@ -1097,11 +1349,12 @@ fn walk_sites(g: &Graph, assessed: &Assessment, first: usize) -> (Vec<Site>, Vec
                 other: 0,
                 depth: 0.0,
                 elsewhere: 0.0,
+                copies: (1, 1),
                 call: SpanCall::NoAnchors,
                 haplotypes: None,
             };
             let look = len as u64 <= MAX_INSERT;
-            Site { span, nuclear: false, bases: if look { bases } else { Vec::new() }, len, first: first + i, own: true }
+            Site { span, nuclear: false, bases: if look { bases } else { Vec::new() }, flank: a, len, first: first + i, own: true, repeated: false, reach: None, spared: [0, 0] }
         })
         .collect();
     (sites, walks)
@@ -1198,9 +1451,22 @@ pub fn gather(
             (sp.with, sp.without, sp.other) = (count(WITH), count(WITHOUT), count(OTHER));
             sp.crossing = crossing;
             sp.depth = if s.nuclear { ev.depth.all } else { ev.organelle_depth[sp.comp].unwrap_or(0.0) };
-            sp.expected = sp.depth * crossing_share(&passed.hist, sp.length + 2 * (GAP + EVERY + k as u64));
+            let reach = match s.reach {
+                Some([l, r]) => sp.length + l + r,
+                None => sp.length + 2 * (GAP + EVERY + k as u64),
+            };
+            let one = sp.depth * crossing_share(&passed.hist, reach);
+            if s.repeated && one >= MIN_READS as f64 && crossing as usize >= MIN_READS {
+                // the copies the reads cross, as many as they bring reads
+                // for: paralogues too diverged to share a k-mer across the
+                // site are crossed and placed all the same
+                let read = ((crossing as f64 / one).round() as u32).clamp(1, MAX_COPIES);
+                sp.copies.1 = sp.copies.1.max(read);
+                sp.copies.0 = sp.copies.0.min(sp.copies.1);
+            }
+            sp.expected = one * sp.copies.1 as f64;
             let full = if sp.depth > 0.0 { sp.depth / (sp.depth + sp.elsewhere) } else { 1.0 };
-            (sp.call, sp.haplotypes) = call(s.nuclear, sp.length, sp.anchors, sp.crossing, sp.with, sp.without, sp.other, sp.expected, full, ploidy);
+            (sp.call, sp.haplotypes) = call(s.nuclear, sp.length, s.spared, sp.crossing, sp.with, sp.without, sp.other, sp.expected, full, ploidy, sp.copies);
             sp
         })
         .collect();
@@ -1317,7 +1583,7 @@ mod tests {
 
     #[test]
     fn calls_by_the_share_of_reads_holding_the_insert() {
-        let c = |with: u32, without: u32, other: u32| call(true, 500, [10, 10], (with + without + other) as u64, with, without, other, 30.0, 1.0, 2);
+        let c = |with: u32, without: u32, other: u32| call(true, 500, [10, 10], (with + without + other) as u64, with, without, other, 30.0, 1.0, 2, (1, 1));
         assert_eq!(c(30, 0, 0), (SpanCall::AllHaplotypes, Some(2)));
         assert_eq!(c(23, 7, 0), (SpanCall::AllHaplotypes, Some(2)));
         assert_eq!(c(15, 15, 0), (SpanCall::SomeHaplotypes, Some(1)));
@@ -1334,25 +1600,55 @@ mod tests {
         assert_eq!(c(2, 2, 0), (SpanCall::TooFew, None));
         // none holding it, far fewer crossing than expected: the reads don't hold the assembly
         // here, and those crossing came from elsewhere
-        assert_eq!(call(true, 500, [10, 10], 0, 0, 0, 0, 20.0, 1.0, 2), (SpanCall::Unsupported, None));
-        assert_eq!(call(true, 500, [10, 10], 3, 3, 0, 0, 19.9, 1.0, 2), (SpanCall::TooFew, None));
-        assert_eq!(call(false, 500, [10, 10], 40, 0, 10, 30, 290.0, 1.0, 2), (SpanCall::Unsupported, None));
-        assert_eq!(call(false, 500, [10, 10], 80, 0, 50, 30, 290.0, 1.0, 2), (SpanCall::Absent, None));
-        assert_eq!(call(false, 500, [10, 10], 40, 5, 30, 5, 290.0, 1.0, 2), (SpanCall::SomeCopies, None));
+        assert_eq!(call(true, 500, [10, 10], 0, 0, 0, 0, 20.0, 1.0, 2, (1, 1)), (SpanCall::Unsupported, None));
+        assert_eq!(call(true, 500, [10, 10], 3, 3, 0, 0, 19.9, 1.0, 2, (1, 1)), (SpanCall::TooFew, None));
+        assert_eq!(call(false, 500, [10, 10], 40, 0, 10, 30, 290.0, 1.0, 2, (1, 1)), (SpanCall::Unsupported, None));
+        assert_eq!(call(false, 500, [10, 10], 80, 0, 50, 30, 290.0, 1.0, 2, (1, 1)), (SpanCall::Absent, None));
+        assert_eq!(call(false, 500, [10, 10], 40, 5, 30, 5, 290.0, 1.0, 2, (1, 1)), (SpanCall::SomeCopies, None));
         // an insert on no haplotype: crossed as often as expected, by reads without it
-        assert_eq!(call(true, 500, [10, 10], 28, 0, 28, 0, 30.0, 1.0, 2), (SpanCall::Absent, None));
-        assert_eq!(call(true, 30_000, [10, 10], 2, 2, 0, 0, 1.5, 1.0, 2), (SpanCall::TooLong, None));
-        assert_eq!(call(true, 200_000, [10, 10], 0, 0, 0, 0, 0.0, 1.0, 2), (SpanCall::TooLong, None));
-        assert_eq!(call(true, 500, [1, 10], 30, 30, 0, 0, 30.0, 1.0, 2), (SpanCall::NoAnchors, None));
+        assert_eq!(call(true, 500, [10, 10], 28, 0, 28, 0, 30.0, 1.0, 2, (1, 1)), (SpanCall::Absent, None));
+        assert_eq!(call(true, 30_000, [10, 10], 2, 2, 0, 0, 1.5, 1.0, 2, (1, 1)), (SpanCall::TooLong, None));
+        assert_eq!(call(true, 200_000, [10, 10], 0, 0, 0, 0, 0.0, 1.0, 2, (1, 1)), (SpanCall::TooLong, None));
+        assert_eq!(call(true, 500, [1, 10], 30, 30, 0, 0, 30.0, 1.0, 2, (1, 1)), (SpanCall::NoAnchors, None));
+        assert_eq!(call(true, 500, [10, 2], 30, 30, 0, 0, 30.0, 1.0, 2, (1, 1)), (SpanCall::AllHaplotypes, Some(2)));
+        // reads of copies too diverged to place lack it, where copies are read together
+        assert_eq!(call(true, 361, [10, 10], 186, 11, 69, 106, 189.0, 1.0, 2, (1, 1)), (SpanCall::Unclear, None));
+        assert_eq!(call(true, 361, [10, 10], 186, 11, 69, 106, 189.0, 1.0, 2, (1, 7)), (SpanCall::SomeHaplotypes, Some(1)));
+        // all the haplotypes of the copies holding it, whatever the share's noise
+        assert_eq!(call(true, 6162, [10, 10], 116, 23, 41, 52, 115.0, 1.0, 2, (1, 7)), (SpanCall::AllHaplotypes, Some(2)));
         // a tetraploid: 3 of 4
-        assert_eq!(call(true, 500, [10, 10], 40, 30, 10, 0, 40.0, 1.0, 4), (SpanCall::SomeHaplotypes, Some(3)));
+        assert_eq!(call(true, 500, [10, 10], 40, 30, 10, 0, 40.0, 1.0, 4, (1, 1)), (SpanCall::SomeHaplotypes, Some(3)));
         // an organelle: the reads crossing all found, 200 of them placed
-        assert_eq!(call(false, 500, [10, 10], 900, 160, 40, 0, 900.0, 1.0, 2), (SpanCall::AllCopies, None));
-        assert_eq!(call(false, 500, [10, 10], 900, 100, 100, 0, 900.0, 1.0, 2), (SpanCall::SomeCopies, None));
-        assert_eq!(call(false, 500, [10, 10], 900, 0, 200, 0, 900.0, 1.0, 2), (SpanCall::Absent, None));
+        assert_eq!(call(false, 500, [10, 10], 900, 160, 40, 0, 900.0, 1.0, 2, (1, 1)), (SpanCall::AllCopies, None));
+        assert_eq!(call(false, 500, [10, 10], 900, 100, 100, 0, 900.0, 1.0, 2, (1, 1)), (SpanCall::SomeCopies, None));
+        assert_eq!(call(false, 500, [10, 10], 900, 0, 200, 0, 900.0, 1.0, 2, (1, 1)), (SpanCall::Absent, None));
         // a nuclear copy of its flanks brings a fifth of the reads, which lack the insert
-        assert_eq!(call(false, 500, [10, 10], 900, 140, 60, 0, 900.0, 0.8, 2), (SpanCall::AllCopies, None));
-        assert_eq!(call(false, 500, [10, 10], 900, 140, 60, 0, 900.0, 1.0, 2), (SpanCall::SomeCopies, None));
+        assert_eq!(call(false, 500, [10, 10], 900, 140, 60, 0, 900.0, 0.8, 2, (1, 1)), (SpanCall::AllCopies, None));
+        assert_eq!(call(false, 500, [10, 10], 900, 140, 60, 0, 900.0, 1.0, 2, (1, 1)), (SpanCall::SomeCopies, None));
+        // a site's copies read together: two copies, both holding it as assembled
+        let two = |with: u32, without: u32, copies: (u32, u32)| call(true, 500, [10, 10], 60, with, without, 0, 60.0, 1.0, 2, copies);
+        assert_eq!(two(60, 0, (2, 2)), (SpanCall::AllHaplotypes, Some(4)));
+        // one haplotype of one copy without it: 3 of the 4 copies' haplotypes
+        assert_eq!(two(45, 15, (2, 2)), (SpanCall::SomeHaplotypes, Some(3)));
+        // one copy of the two holds it in the assembly, and the reads agree: all its haplotypes
+        assert_eq!(two(30, 30, (1, 2)), (SpanCall::AllHaplotypes, Some(2)));
+        assert_eq!(two(15, 45, (1, 2)), (SpanCall::SomeHaplotypes, Some(1)));
+        // the plastid's inverted repeat: both copies hold it, or one copy's molecules lack it
+        assert_eq!(call(false, 500, [10, 10], 900, 200, 0, 0, 900.0, 1.0, 2, (2, 2)), (SpanCall::AllCopies, None));
+        assert_eq!(call(false, 500, [10, 10], 900, 100, 100, 0, 900.0, 1.0, 2, (2, 2)), (SpanCall::SomeCopies, None));
+        assert_eq!(call(false, 500, [10, 10], 900, 100, 100, 0, 900.0, 1.0, 2, (1, 2)), (SpanCall::AllCopies, None));
+    }
+
+    #[test]
+    fn anchors_a_read_keeps_whatever_one_base_differs() {
+        // a flank's anchors packed beside a repeat: one variant takes them all
+        assert_eq!(spared(&mut [4763, 4744, 4758, 4747, 4756], 31), 0);
+        assert_eq!(spared(&mut [4763, 4744, 4758, 4747, 4756, 4800], 31), 1);
+        // two groups of two: either kept whole
+        assert_eq!(spared(&mut [0, 5, 100, 120], 31), 2);
+        assert_eq!(spared(&mut [0, 31, 62], 31), 2);
+        assert_eq!(spared(&mut [0, 30], 31), 0);
+        assert_eq!(spared(&mut [], 31), 0);
     }
 
     #[test]

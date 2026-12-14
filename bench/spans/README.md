@@ -248,3 +248,97 @@ The runs took 7 minutes (Cerastium diffusum, 19 Gb of reads) to 2.4 hours (Anaca
 pyramidalis, 485 Gb): a mean of 30 minutes and 9 hours in all. Three quarters of a run is the pass
 over the reads, at 42–94 Mb a second; the rest is the side paths' k-mers looked up in the table.
 LSF measured at most 0.3 GB.
+
+## Step 5: stretches whose flanks are repeated
+
+Of the pilot's stretches with no anchors in step 3, many sit beside repeats: their flanks have no
+single-copy k-mer within a kilobase. Step 5 looks for anchors farther out, and lets them be
+repeated (src/spans.rs, `Anchoring`). A side's anchors must leave a read two whatever one base of
+it differs from the assembly. Where a side has too few in its kilobase, its anchors are looked
+for again within 5 kb: single-copy ones where there are enough (`far`), else ones up to 8 times in
+the compartment (`repeated` with one side so, `copies` with both). With both sides repeated, a read
+crosses only at the site's length or its length without the stretch, and the reads cross every
+copy of the site, which are tested together. `spans.tsv` gives the copies holding the stretch
+as assembled and all of them (`copies`, H/C), and the haplotypes over the ploidy times C.
+
+| Script | What it does |
+|---|---|
+| `anchors.py prep PILOT MANIFEST OUT` | per pilot genome, its distinct stretches with no anchors in `spans.tsv` (leaving out those of `homology` events alone) and, as controls, up to 200 nuclear and 100 organelle stretches with anchors; each compartment's depth |
+| `anchors.sh MANIFEST INDEX BIN OUT [WINDOW] [THREADS]` | `examples/anchors.rs` (`cargo build --release --example anchors`) on one genome's sites: per side, the sampled k-mers within WINDOW (20 kb) of the breakpoint, those single-copy and those 2–8 times in the compartment within 1 kb, and how far out the second of each lies |
+| `anchors.py sum OUT RESULTS` | `anchors.tsv` (per genome and compartment, the stretches with no anchors by what their flanks hold) and `anchors_sites.tsv` (per stretch and side); checks the controls' first kilobase against `spans.tsv` |
+
+```
+python3 -B anchors.py prep PILOT ../reads/ploidy.tsv ANCHORS
+bq -a 1-20%7 -n 1 -m 8G -t 2h -J spans_anchors -- $PWD/anchors.sh $PWD/../reads/ploidy.tsv array BIN ANCHORS
+python3 -B anchors.py sum ANCHORS results
+```
+
+### What the flanks hold (2026-12-14)
+
+`results/anchors.tsv`, on step 3's pilot runs. Of the 18,707 nuclear stretches with no anchors,
+15,313 (82%) belong to `homology` events alone: stretches of about 115 bp in 5S rRNA arrays, not
+transfers, which are left out. Of the 3,394 nuclear stretches left, 2,291 have two single-copy
+anchors within 5 kb on their worse side, 909 have k-mers 2–8 times within 1 kb, 102 only ones in
+more copies, and 92 have no sequence there (a sequence end, Ns). On the 4,748 nuclear sides lacking
+anchors, the second single-copy k-mer lies within 2 kb for 38%, 5 kb for 66%, 10 kb for 79% and
+20 kb for 86%. Of the 5,253 organelle stretches, 4,474 have k-mers 2–8 times within 1 kb, mostly
+twice (8,291 sides: the plastid's inverted repeat and the mitochondria's paired repeats), 469
+single-copy ones within 5 kb, and 310 have k-mers in another compartment. The controls' anchors
+in their first kilobase match `spans.tsv`'s on 10,404 of 10,406 sides (the other two probably
+belong to stretches too long to test, whose anchors spans.tsv does not count; not checked).
+Hence a second look at 5 kb, and repeated anchors up to 8 copies.
+
+### Against the truth (2026-12-14)
+
+`results/truth.tsv` and `results/truth_transfers.tsv` (step 3's, rerun: `truth.py` now also reads
+`anchoring` and `copies`). Where a site's copies are read together with one holding the stretch,
+its haplotypes M/(P·C) are compared with the truth as M/P; with more holding it, only the call.
+
+| Genome | Transfers | Right by spans, step 3 | Step 5 | Right by k-mers |
+|---|---|---|---|---|
+| Arabidopsis, diploid, depth 30 | 132 | 96 | 103 | 88 |
+| Arabidopsis, tetraploid, depth 60 | 132 | 99 | 106 | 75 |
+| carrot, diploid, depth 30 | 136 | 75 | 105 | 84 |
+
+No transfer right in step 3 is wrong now. Most of the gain is in carrot, whose second
+mitochondrial circle repeats part of the first and whose plastid has its inverted repeat: its
+organelle stretches go from 20 to 35 right of 46, and its nuclear inserts on all haplotypes from 31
+to 39 of 49. By how they were anchored, 265 of 296 `near` stretches are right, 22 of 25 `far`, 19
+of 22 `repeated` and 8 of 15 `copies`. Step 5's span pass took 63 s in Arabidopsis, 131 s in
+the tetraploid and 476 s in carrot; the first build, which looked again at fewer sites, took 54,
+132 and 262 s, on other nodes. Far sites place reads over up to 10 kb of flank.
+
+Three things the truth showed on the way:
+- **Packed anchors.** A first build anchored a side by single-copy k-mers alone. It called
+  Arabidopsis's P77, a NUMT on one of two haplotypes, on both: its five left anchors lay within
+  20 bp, beside a repeat. The other haplotype differs at one base there, which takes four of
+  them, so that haplotype's reads kept one and were dropped (10 with the NUMT, none without).
+  Hence the rule that a side's anchors leave a read two whatever one base differs
+  (`tests/copies.rs` plants the case: 80 single-copy bases between a repeat and a NUMT, a base of
+  them changed on the other haplotype). A stricter rule, three anchors sharing no base, cost
+  carrot seven right calls by pushing sites into repeated anchoring.
+- **Diverged paralogues.** Counting a site's copies from the k-mers across it misses paralogues
+  too diverged to share a 31-mer there, though their reads cross and are placed. P77, now read
+  across `copies`, had 186 reads crossing where 27 were expected of one copy: 11 with the NUMT, 69
+  without and 106 holding neither. So where a side is repeated, the copies are also counted from
+  the reads crossing (here 7, up to 8), and reads holding neither then count as lacking the
+  stretch: 1 of 14 haplotypes, 1/2 per copy. Arabidopsis's P116 (a mosaic NUMT, 7 copies) and
+  carrot's P109 (a NUPT, 7) and P14 (a nuclear-in-mito insert, 2) are right only so.
+- **Inserts no read holds, beside a site.** Two planted inserts in no read made their neighbours'
+  k-mers look single-copy. Carrot's P12, on the second mitochondrial circle, breaks that circle's
+  copy of P3's right flank, so a k-mer there counts once in the assembly but is read from both
+  circles. By the reads P3 is two copies (99 with, 101 without), and `all_copies`. P50, in the
+  plastid's inverted repeat, holds the only single-copy anchors left of P41, so no read crosses
+  P41 and it is `unsupported`. The far look widens the stretch of assembly a call speaks for.
+  Leaving other stretches out of the far look would fix P41, but in eight pilot genomes nearly
+  every re-looked organelle site has another stretch within 5 kb (1,217 called), so it is not
+  done.
+
+The rest that fail: `too_long` (8–11 per genome) and `untested` (6–11) as before; `no_anchors`
+1–3 per genome (carrot's P133, right in the first build, has 2 and 11 anchors and now none to
+spare); `unclear` where the share falls between two haplotype counts (Arabidopsis's P90, 12 with
+and 6 without) or most reads hold neither arrangement (pieces of mosaic NUMTs and NUMT+MTPT
+chains: carrot's P64 and P69, 4 with and 6 neither); a tetraploid NUPT on 3 of 4 haplotypes read
+as 2 (21 with, 17 without); carrot's P37, a 16.8 kb MTPT with 15 reads placed over two copies, 5
+with it (`some_copies`); and Arabidopsis's P30, an MTPT in no read that 15 of 200 reads hold (as
+in step 3).

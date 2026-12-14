@@ -78,6 +78,21 @@ def expected(cls, reads):
     }[cls]
 
 
+def same_haplotypes(s, want):
+    """Whether a stretch's haplotypes (M/P, or M/(P x copies) where its copies are read together,
+    spans.tsv's `copies` H/C) say the truth's M/P: with one copy holding the stretch as assembled,
+    the haplotypes holding it are those of that copy; with more, which copy's are which cannot be
+    told, and only the call counts."""
+    got = s["haplotypes"]
+    held, copies = (int(x) for x in s.get("copies", "1/1").split("/"))
+    if copies == 1 or got == "-" or want == "-":
+        return got == want
+    if held != 1:
+        return True
+    m, d = (int(x) for x in got.split("/"))
+    return f"{m}/{d // copies}" == want
+
+
 def kmer_expected(cls):
     return {"none": "unsupported", "organelle": "all_copies", "all_haplotypes": "all_haplotypes", "some_haplotypes": "some_haplotypes"}[cls]
 
@@ -105,7 +120,7 @@ def main():
             want, want_h = expected(cls, t["reads"])
             row = {"genome": genome, "id": t["id"], "kind": t["kind"], "length": t["length"], "site": t.get("site", "-"),
                    "reads": t["reads"], "class": cls, "event": "-", "span_call": "missed", "span_haplotypes": "-",
-                   "with": "-", "without": "-", "other": "-", "anchors": "-", "span_right": "0",
+                   "with": "-", "without": "-", "other": "-", "anchors": "-", "anchoring": "-", "copies": "-", "span_right": "0",
                    "kmer_support": "missed", "kmer_haplotypes": "-", "kmer_right": "0"}
             ev = found(t, events)
             if ev is not None:
@@ -116,8 +131,9 @@ def main():
                 if mine:
                     s = max(mine, key=lambda s: min(int(s["end"]), e0) - max(int(s["start"]), s0))
                     row.update({"span_call": s["call"], "span_haplotypes": s["haplotypes"], "with": s["with"], "without": s["without"],
-                                "other": s["other"], "anchors": f"{s['anchors_left']}/{s['anchors_right']}"})
-                    row["span_right"] = str(int(s["call"] == want and s["haplotypes"] == want_h))
+                                "other": s["other"], "anchors": f"{s['anchors_left']}/{s['anchors_right']}",
+                                "anchoring": s.get("anchoring", "near"), "copies": s.get("copies", "1/1")})
+                    row["span_right"] = str(int(s["call"] == want and same_haplotypes(s, want_h)))
                 else:
                     row["span_call"] = "untested"
                 js = jby[ev["event"]]

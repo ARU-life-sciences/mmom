@@ -274,7 +274,29 @@ read holds it as assembled, whatever they hold instead), `all_copies` or `some_c
 organelle; `unsupported` where no read holds the insert and under a quarter of the 20 or more reads
 expected cross (no read holds the assembly there; those crossing came from a copy elsewhere); under 5
 reads placed, `too_long` where the reads' lengths and the depth give fewer than 5 crossing a
-stretch on every copy (`expected`), else `too_few`; and `no_anchors` under two anchors on a side.
+stretch on every copy (`expected`), else `too_few`; and `no_anchors` where a side has too few
+anchors (below).
+
+A side's anchors must leave a read two whatever one base of it differs from the assembly (all but
+the most that share a base): anchors packed together beside a repeat would be lost together from the
+reads of a haplotype that differs there, leaving only the reads of the haplotype assembled. Where a
+side has too few in its kilobase (a repeat beside the stretch, the plastid's inverted repeat), its
+anchors are looked for again within 5 kb (`anchoring`): single-copy ones where there are enough
+(`far`; reads must then reach farther, and `expected` follows the anchors), else ones up to 8 times
+in the compartment. A read crosses a site with repeated anchors between the last left anchor before
+a right one, as across a graph walk below. With one side repeated (`repeated`) the site is still one
+place. With both sides repeated (`copies`) a read crosses only at the site's length, or its length
+without the stretch, and the reads cross every copy of the site, which are tested together: `copies`
+gives those holding the stretch as assembled and all of them (`H/C`: H from the k-mers across its
+breakpoints, C from those across the site without it, or from the reads crossing, as many copies as
+they bring reads for, up to 8, where that is more: paralogues too diverged to share a k-mer across
+the site are crossed and placed all the same). The reads expected are C times one copy's, reads of a
+copy that hold neither arrangement count as lacking the stretch, and the haplotypes are counted over
+the ploidy times C, the stretch being on all of them when on as many as the H copies have. A site
+with one side repeated has its copies counted from the reads too. A stretch in both copies of the
+plastid's inverted repeat is `all_copies` at 2/2. The far look widens the stretch of assembly a call
+speaks for: a side anchored only inside a neighbouring insert that no read holds leaves the stretch
+`unsupported` (`bench/spans/`).
 
 On planted transfers (`tests/reads.rs`: 20 into a random genome, reads at a depth of 60 over both
 haplotypes; 13 transfers on both, 2 on one haplotype, 5 in no read), every one gets the right
@@ -399,7 +421,7 @@ provenance line (leave it out with `--no-provenance`).
 | `links.tsv` | link of each graph: overlap, `assembled`, `isoform`, `open` or `unplaced`, whether the assembled sequence holds the overlap twice, and an isoform's out and in places |
 | `sidepaths.tsv` | low piece of each graph: segments, bases, depth and ratio, embedded (a side path), bases on the assembled sequence, links to the rest; with reads its own k-mers, their median count, the organelle's and nucleus's depths, the shares in the nuclear assembly and the plastid, joins tested and unsupported, the verdict |
 | `sidespans.tsv` | walk through a shared side path (no k-mer of its own) tested with the reads crossing it whole (with a graph and `--span`): compartment, piece, its segments, the middle's bases, anchors on each side, reads expected to cross at the organelle's depth and found crossing, reads placed and of them holding the walk, the walk without its middle, or neither, the depth of the molecules holding it, the organelle's and nucleus's depths, its share of the organelle's, the call |
-| `spans.tsv` | stretch tested with the reads crossing it whole (with `--span`): event, side, compartment, sequence, the two breakpoints and the bases between, single-copy anchors on each side, reads expected to cross and found crossing, reads placed and of them holding the insert, the site without it, or neither, the share holding it, the depth and the depth copies of its anchors elsewhere bring, the call and the haplotypes |
+| `spans.tsv` | stretch tested with the reads crossing it whole (with `--span`): event, side, compartment, sequence, the two breakpoints and the bases between, anchors on each side, where they were found (`near`, `far`, `repeated`, `copies`), the site's copies holding the stretch and all of them, reads expected to cross and found crossing, reads placed and of them holding the insert, the site without it, or neither, the share holding it, the depth and the depth copies of its anchors elsewhere bring, the call and the haplotypes |
 | `reads.tsv` | the reads: table or files, k, where the depth came from and the histogram's peaks, the depth over all the copies and of one, the copies and where they came from with the fit's weights, each organelle's depth, events and junctions tested, junctions by call, events by support and by haplotypes |
 | `state.tsv` | not a table: what `mmom relative` and `mmom reads` need (the scan's arguments and directory, the compartments' fingerprints, the search's alignments and the gene calls) |
 | `relatives.tsv` | relative: its file and date, organelles compared, nuclear bases aligned, nuclear sites in each state, calls each way, the anchors' divergence, the split on the events' clock with its interval, the rate it implies |
