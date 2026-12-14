@@ -68,7 +68,7 @@ def times(logs, n):
     out = {}
     for path in glob.glob(f"{logs}/mmom_eng_{n}.*.out"):
         for line in open(path):
-            m = re.match(r"(align|search): mmom: organelle repeats: .*\(([\d.]+) s\)$", line.strip())
+            m = re.match(r"(align|search): mmom(?::| \[[\d:]+\]) organelle repeats: .*\(([\d.]+) s\)$", line.strip())
             if m:
                 out.setdefault(m[1], {})["fold_s"] = m[2]
             m = re.match(r"(align|search): \w+ wall_s=([\d.]+) user_s=([\d.]+) sys_s=([\d.]+)", line.strip())
@@ -109,7 +109,7 @@ def timing(logs):
             line = line.strip()
             if m := re.match(r"node=(\S+)", line):
                 x["node"] = m[1]
-            if m := re.match(r"mmom: organelle repeats: .*\(([\d.]+) s\)$", line):
+            if m := re.match(r"mmom(?::| \[[\d:]+\]) organelle repeats: .*\(([\d.]+) s\)$", line):
                 x["fold_s"] = m[1]
             if m := re.match(r"wall_s=([\d.]+) user_s=([\d.]+) sys_s=([\d.]+) maxrss_kb=(\d+)", line):
                 x.update(wall=m[1], user=m[2], sys=m[3], gb=f"{int(m[4]) / 1024**2:.2f}")

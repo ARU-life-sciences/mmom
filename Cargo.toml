@@ -25,7 +25,7 @@ gfatk = { version = "0.9", default-features = false }
 mmhm = { version = "0.1", default-features = false }
 # mmhm's scans run on a rayon pool of mmom's thread count
 rayon = "1"
-mm-io = "0.1"
+mm-io = "0.2"
 thiserror = "2"
 # mmft reports input errors as anyhow errors; mmom keeps them as sources
 anyhow = "1"
@@ -33,12 +33,12 @@ clap = { version = "4.5", features = ["derive", "wrap_help"], optional = true }
 
 [build-dependencies]
 # the git commit for the provenance line
-mm-io = "0.1"
+mm-io = "0.2"
 
 [features]
 default = ["cli"]
 # the mmom command (the library alone needs none of this)
-cli = ["dep:clap"]
+cli = ["dep:clap", "mm-io/clap"]
 
 [[bin]]
 name = "mmom"

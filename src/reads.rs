@@ -1385,7 +1385,7 @@ pub fn gather_with(comps: &Compartments, matches: &[Match], events: &[Event], re
         _ => None,
     };
     if let Some(Err(why)) = &from_hist {
-        eprintln!("mmom: the reads' k-mer histogram gives no depth: {why}; the depth comes from the assembly's single-copy k-mers");
+        mmio::log::warn!("the reads' k-mer histogram gives no depth: {why}; the depth comes from the assembly's single-copy k-mers");
     }
 
     // the depth samples: nuclear k-mers spread evenly (kept where single-copy

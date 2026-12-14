@@ -986,10 +986,14 @@ fn pass(
     // one pass over the reads: a thread reads batches, the pool places them
     let mut hist: Vec<(u64, u64)> = Vec::new();
     let (mut n_reads, mut n_bases) = (0u64, 0u64);
+    // progress on the run log: bases read (mmft's reader does not say how far
+    // into a compressed file it is, so there is no total)
+    let progress = mmio::log::progress("reading reads across sites", None, mmio::log::Unit::Count("bases"));
     std::thread::scope(|scope| -> Result<()> {
         let (tx, rx) = std::sync::mpsc::sync_channel::<Result<Vec<(Vec<u8>, Vec<u8>)>>>(2);
         scope.spawn(move || {
             for path in paths {
+                mmio::log::detail!("reads across sites from {}", path.display());
                 let input = |e: anyhow::Error| Error::Input { path: path.clone(), source: e.context("reads across whole sites read FASTA or FASTQ") };
                 let mut r = match mmft::open_with_threads(path, threads) {
                     Ok(r) => r,
@@ -1036,9 +1040,11 @@ fn pass(
                 n_bases += s.len() as u64;
             }
             pool.install(|| batch.par_iter().for_each_init(Vec::new, |hits, (name, s)| pass.read(name, s, hits)));
+            progress.add(batch.iter().map(|(_, s)| s.len() as u64).sum());
         }
         Ok(())
     })?;
+    progress.finish();
     let crossing: Vec<u64> = pass.crossing.iter().map(|x| x.load(Ordering::Relaxed)).collect();
     let kept: Vec<Vec<(u64, u8)>> = pass.kept.into_iter().map(|m| m.into_inner().expect("a site's reads")).collect();
     Ok(Passed { crossing, kept, hist, reads: n_reads, bases: n_bases })

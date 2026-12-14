@@ -6,6 +6,7 @@ use std::time::Instant;
 
 use clap::{ArgMatches, Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use mmom::compartment::name_value;
+use mmio::log::{step, warn};
 use mmom::{Compartments, Folds, Inputs, Options, Run};
 
 #[derive(Parser)]
@@ -17,6 +18,8 @@ use mmom::{Compartments, Folds, Inputs, Options, Run};
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
+    #[command(flatten)]
+    log: mmio::log::LogArgs,
 }
 
 #[derive(Subcommand)]
@@ -492,24 +495,24 @@ fn scan(a: &ScanArgs, m: &ArgMatches, saved: Option<&mmom::state::Saved>) -> mmo
 
     let t = Instant::now();
     let comps = Compartments::read(&i, opts.threads)?;
-    eprintln!("mmom: {} ({:.1} s)", describe(&comps), t.elapsed().as_secs_f64());
+    step!("{} ({:.1} s)", describe(&comps), t.elapsed().as_secs_f64());
     if !comps.dropped.is_empty() {
-        eprintln!("mmom: left out {} assembly sequence(s) replaced by --organelle files", comps.dropped.len());
+        step!("left out {} assembly sequence(s) replaced by --organelle files", comps.dropped.len());
     }
     let t = Instant::now();
     let graphs = mmom::read_graphs(&comps, &i)?;
     for g in &graphs {
-        eprintln!("mmom: {} ({:.1} s)", describe_graph(&comps.list[g.comp].name, g), t.elapsed().as_secs_f64());
+        step!("{} ({:.1} s)", describe_graph(&comps.list[g.comp].name, g), t.elapsed().as_secs_f64());
     }
     let t = Instant::now();
     let folds = mmom::fold::find(&comps, &opts)?;
-    eprintln!("mmom: {} ({:.1} s)", describe_folds(&comps, &folds), t.elapsed().as_secs_f64());
+    step!("{} ({:.1} s)", describe_folds(&comps, &folds), t.elapsed().as_secs_f64());
     let (mut matches, genes, mut events) = match saved {
         Some(s) => {
             let (matches, genes) = s.load(&comps)?;
             let events = mmom::event::events(&comps, &folds, &matches, opts.gap);
-            eprintln!(
-                "mmom: {} alignments and {} gene calls from {}, as the scan found them; {} events",
+            step!(
+                "{} alignments and {} gene calls from {}, as the scan found them; {} events",
                 matches.len(),
                 genes.len(),
                 s.path.display(),
@@ -523,7 +526,7 @@ fn scan(a: &ScanArgs, m: &ArgMatches, saved: Option<&mmom::state::Saved>) -> mmo
     let searched = matches.clone();
     let split = mmom::direction::split_two_way(&comps, &folds, &mut matches, &genes, &mut events, &opts);
     if split > 0 {
-        eprintln!("mmom: {split} event(s) hold transfers both ways, split where they meet; {} events", events.len());
+        step!("{split} event(s) hold transfers both ways, split where they meet; {} events", events.len());
     }
     let mut relatives = Vec::new();
     for r in &i.relatives {
@@ -548,8 +551,8 @@ fn scan(a: &ScanArgs, m: &ArgMatches, saved: Option<&mmom::state::Saved>) -> mmo
             };
             format!("split at divergence {:.4} (95%: {range})", s.at)
         });
-        eprintln!(
-            "mmom: relative {}: {settled} of {n} nuclear sites empty or filled, {calls} events called either way; {step} ({:.1} s)",
+        step!(
+            "relative {}: {settled} of {n} nuclear sites empty or filled, {calls} events called either way; {step} ({:.1} s)",
             c.relative.name, c.seconds
         );
     }
@@ -558,7 +561,7 @@ fn scan(a: &ScanArgs, m: &ArgMatches, saved: Option<&mmom::state::Saved>) -> mmo
         *grades.entry(e.direction.grade).or_insert(0usize) += 1;
     }
     let grades: Vec<String> = grades.iter().map(|(g, n)| format!("{n} {}", g.name())).collect();
-    eprintln!("mmom: directions: {}", grades.join(", "));
+    step!("directions: {}", grades.join(", "));
     let mut classes: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
     for e in &events {
         *classes.entry(e.direction.class(&comps)).or_insert(0) += 1;
@@ -566,7 +569,7 @@ fn scan(a: &ScanArgs, m: &ArgMatches, saved: Option<&mmom::state::Saved>) -> mmo
     let mut classes: Vec<(String, usize)> = classes.into_iter().collect();
     classes.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     let classes: Vec<String> = classes.iter().map(|(k, n)| format!("{n} {k}")).collect();
-    eprintln!("mmom: classes: {}", classes.join(", "));
+    step!("classes: {}", classes.join(", "));
     let mut run_reads = None;
     let state = {
         let mut w = Vec::new();
@@ -578,22 +581,22 @@ fn scan(a: &ScanArgs, m: &ArgMatches, saved: Option<&mmom::state::Saved>) -> mmo
     let mut sidepaths = vec![None; graphs.len()];
     if let Some(r) = &i.reads {
         let (ev, s) = mmom::evidence(&comps, &matches, &events, r, &graphs, chains.as_deref_mut(), opts.threads)?;
-        eprintln!("mmom: {}", describe_reads(&ev));
+        step!("{}", describe_reads(&ev));
         if let Some(sp) = &ev.spans {
-            eprintln!("mmom: {}", describe_spans(sp));
+            step!("{}", describe_spans(sp));
             if !graphs.is_empty() {
-                eprintln!("mmom: {}", describe_walks(sp));
+                step!("{}", describe_walks(sp));
             }
         }
         run_reads = Some(ev);
         sidepaths = s;
     }
     if let Some(ch) = &chains {
-        eprintln!("mmom: {}", describe_chains(ch));
+        step!("{}", describe_chains(ch));
     }
     for (g, s) in graphs.iter().zip(&sidepaths) {
         if let Some(s) = s {
-            eprintln!("mmom: {} side paths: {}", comps.list[g.comp].name, describe_sidepaths(s));
+            step!("{} side paths: {}", comps.list[g.comp].name, describe_sidepaths(s));
         }
     }
     let mut run = Run::new(comps, folds, matches, genes, events);
@@ -606,7 +609,7 @@ fn scan(a: &ScanArgs, m: &ArgMatches, saved: Option<&mmom::state::Saved>) -> mmo
     let written = mmom::output::write_all(&run, &a.out, &prov)?;
     let path = a.out.join(mmom::state::FILE);
     std::fs::write(&path, state).map_err(|e| mmom::Error::Output { path, source: e })?;
-    eprintln!("mmom: wrote {} files to {}", written.len() + 1, a.out.display());
+    step!("wrote {} files to {}", written.len() + 1, a.out.display());
     Ok(())
 }
 
@@ -692,7 +695,7 @@ fn graph(a: &GraphArgs) -> mmom::Result<()> {
         }
         i.linear = a.linear.clone();
         comps = Compartments::read(&i, a.threads)?;
-        eprintln!("mmom: {} ({:.1} s)", describe(&comps), t.elapsed().as_secs_f64());
+        step!("{} ({:.1} s)", describe(&comps), t.elapsed().as_secs_f64());
         let c = comps.find(&name).expect("the organelle file's compartment");
         g = mmom::graph::Graph::read(&a.gfa, &comps, c)?;
         if let Some(d) = a.graph_depth {
@@ -726,12 +729,12 @@ fn graph(a: &GraphArgs) -> mmom::Result<()> {
         nuclear = None;
         pt = plastid.as_ref().map(|_| 1);
     }
-    eprintln!("mmom: {} ({:.1} s)", describe_graph(&name, &g), t.elapsed().as_secs_f64());
+    step!("{} ({:.1} s)", describe_graph(&name, &g), t.elapsed().as_secs_f64());
     let t = Instant::now();
     let (k, depth, profiles) = mmom::reads::profiles(&r, &genomes, &|k| g.windows(k), a.threads)?;
     let assessed = g.assess(&profiles, k, depth.all, depth.ploidy, nuclear, pt);
-    eprintln!(
-        "mmom: reads (k {k}, nuclear depth {:.0} over {} copies, from the {}): side paths: {} ({:.1} s)",
+    step!(
+        "reads (k {k}, nuclear depth {:.0} over {} copies, from the {}): side paths: {} ({:.1} s)",
         depth.all,
         depth.ploidy,
         depth.from,
@@ -742,7 +745,7 @@ fn graph(a: &GraphArgs) -> mmom::Result<()> {
         None
     } else {
         let sp = mmom::spans::gather_walks(&g, genomes[g.comp], &assessed, &depth, &r, k, a.threads)?;
-        eprintln!("mmom: {}", describe_walks(&sp));
+        step!("{}", describe_walks(&sp));
         Some(sp)
     };
     let seq_names: Vec<String> = (0..genomes[g.comp].0.len()).map(|s| genomes[g.comp].0.name(s).to_string()).collect();
@@ -773,7 +776,7 @@ fn graph(a: &GraphArgs) -> mmom::Result<()> {
         }
         f(&mut w).and_then(|_| std::io::Write::flush(&mut w)).map_err(err)?;
     }
-    eprintln!("mmom: wrote {n_tables} files to {}", a.out.display());
+    step!("wrote {n_tables} files to {}", a.out.display());
     Ok(())
 }
 
@@ -863,20 +866,20 @@ fn search(comps: &Compartments, folds: &Folds, i: &Inputs, opts: &Options) -> mm
         if parts.is_empty() {
             parts.push("no gene set names an organelle of this assembly".into());
         }
-        eprintln!("mmom: {} ({:.1} s)", parts.join("; "), t.elapsed().as_secs_f64());
+        step!("{} ({:.1} s)", parts.join("; "), t.elapsed().as_secs_f64());
     }
     let t = Instant::now();
     let matches = mmom::search::find(comps, opts)?;
-    eprintln!("mmom: {} alignments kept ({:.1} s)", matches.len(), t.elapsed().as_secs_f64());
+    step!("{} alignments kept ({:.1} s)", matches.len(), t.elapsed().as_secs_f64());
     let events = mmom::event::events(comps, folds, &matches, opts.gap);
     let alts: usize = events.iter().map(|e| e.alts.len()).sum();
-    eprintln!("mmom: {} events; {} alignments are other repeat copies of a piece", events.len(), alts);
+    step!("{} events; {} alignments are other repeat copies of a piece", events.len(), alts);
     let t = Instant::now();
     let (nuclear, used) = mmom::genes::call_nuclear(comps, &i.genes, &events, &matches, &genes, opts)?;
     if used.is_some() {
         let own = nuclear.iter().filter(|g| comps.list[g.set].is_nuclear()).count();
-        eprintln!(
-            "mmom: nuclear {} genes where events carry organelle genes, {} of them nuclear ({:.1} s)",
+        step!(
+            "nuclear {} genes where events carry organelle genes, {} of them nuclear ({:.1} s)",
             nuclear.len(),
             own,
             t.elapsed().as_secs_f64()
@@ -1089,14 +1092,14 @@ fn simulate(a: &SimulateArgs) -> mmom::Result<()> {
     plan.recombinant = range(&a.recombinant, "--recombinant")?;
     let t = Instant::now();
     let comps = Compartments::read(&i, a.input.threads)?;
-    eprintln!("mmom: {} ({:.1} s)", describe(&comps), t.elapsed().as_secs_f64());
+    step!("{} ({:.1} s)", describe(&comps), t.elapsed().as_secs_f64());
     let sim = mmom::simulate::simulate(&comps, &plan)?;
     for k in &sim.missing {
         let lacks: Vec<&str> = k.needs().into_iter().filter(|c| comps.find(c).is_none()).collect();
-        eprintln!("mmom: no {} planted: the assembly has no {}", k.name(), lacks.join(" or "));
+        warn!("no {} planted: the assembly has no {}", k.name(), lacks.join(" or "));
     }
     for (k, n) in &sim.short {
-        eprintln!("mmom: {} {} planted of {} asked for (no room left, or too few MTPTs to hold)", n, k.name(), plan.per_kind);
+        warn!("{} {} planted of {} asked for (no room left, or too few MTPTs to hold)", n, k.name(), plan.per_kind);
     }
     std::fs::create_dir_all(&a.out).map_err(|e| mmom::Error::Output { path: a.out.clone(), source: e })?;
     let write = |name: &str, f: &dyn Fn(&mut std::io::BufWriter<std::fs::File>) -> std::io::Result<()>| {
@@ -1113,7 +1116,7 @@ fn simulate(a: &SimulateArgs) -> mmom::Result<()> {
         write("mito.gfa", &|w| mmom::simulate::write_graph(w, &comps, &sim).map(|_| ()))?;
     }
     if plan.recombining > 0 && sim.repeats.len() < plan.recombining {
-        eprintln!("mmom: {} pairs of recombining repeats planted of {} asked for (no room left)", sim.repeats.len(), plan.recombining);
+        warn!("{} pairs of recombining repeats planted of {} asked for (no room left)", sim.repeats.len(), plan.recombining);
     }
     let haps = match a.reads {
         Some(depth) => {
@@ -1141,8 +1144,8 @@ fn simulate(a: &SimulateArgs) -> mmom::Result<()> {
                 *by.entry(z.name(haps.ploidy)).or_default() += 1;
             }
             let by: Vec<String> = by.iter().map(|(z, n)| format!("{z} {n}")).collect();
-            eprintln!(
-                "mmom: wrote {n} reads ({:.1} Mb) to reads.fa from {} nuclear haplotypes; transfers in the reads: {} ({:.1} s)",
+            step!(
+                "wrote {n} reads ({:.1} Mb) to reads.fa from {} nuclear haplotypes; transfers in the reads: {} ({:.1} s)",
                 bases as f64 / 1e6,
                 haps.ploidy,
                 by.join(", "),
@@ -1167,13 +1170,51 @@ fn simulate(a: &SimulateArgs) -> mmom::Result<()> {
     }
     let counts: Vec<String> = counts.iter().map(|(k, n)| format!("{n} {}", k.name())).collect();
     let files = if sim.relative.is_some() { "genome.fa, relative.fa" } else { "genome.fa" };
-    eprintln!("mmom: planted {}; wrote {files} and truth.tsv to {}", counts.join(", "), a.out.display());
+    step!("planted {}; wrote {files} and truth.tsv to {}", counts.join(", "), a.out.display());
     Ok(())
+}
+
+/// What the run log's start line names: the subcommand, its threads, its main
+/// inputs, and whether the provenance record is left out.
+fn log_info(cmd: &Cmd) -> (&'static str, usize, Vec<PathBuf>, bool) {
+    let reads = |r: &ReadArgs| r.kmers.iter().chain(&r.reads).cloned().collect::<Vec<_>>();
+    let genome = |i: &InputArgs| {
+        let mut v = vec![i.genome.clone()];
+        v.extend(i.organelles.iter().filter_map(|o| o.split_once('=').map(|(_, f)| PathBuf::from(f))));
+        v
+    };
+    let (name, threads, inputs, off) = match cmd {
+        Cmd::Scan(a) => ("scan", a.input.threads, [genome(&a.input), reads(&a.reads)].concat(), a.input.no_provenance),
+        Cmd::Relative(a) => ("relative", a.threads, vec![a.run.clone()], a.no_provenance),
+        Cmd::Reads(a) => ("reads", a.threads, [vec![a.run.clone()], reads(&a.reads)].concat(), a.no_provenance),
+        Cmd::Check(a) => ("check", a.input.threads, genome(&a.input), a.input.no_provenance),
+        Cmd::Graph(a) => ("graph", a.threads, [vec![a.gfa.clone(), a.assembled.clone()], reads(&a.reads)].concat(), a.no_provenance),
+        Cmd::Simulate(a) => ("simulate", a.input.threads, genome(&a.input), a.input.no_provenance),
+    };
+    (name, if threads == 0 { mmat::default_threads() } else { threads }, inputs, off)
 }
 
 fn main() -> ExitCode {
     let m = Cli::command().get_matches();
     let cli = Cli::from_arg_matches(&m).unwrap_or_else(|e| e.exit());
+    // the run log on stderr (mm-io's convention): a start line, steps with the
+    // time since the start, and a summary with the time and memory taken
+    let (command, threads, inputs, no_provenance) = log_info(&cli.cmd);
+    let config = mmio::log::config!()
+        .command(command)
+        .level(cli.log.level())
+        .log_file(cli.log.file())
+        .threads(threads)
+        .inputs(&inputs)
+        .data_to_stdout(matches!(cli.cmd, Cmd::Check(_)))
+        .no_provenance(no_provenance);
+    let run = match mmio::log::init(config) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("mmom: error: the run log: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
     let r = match &cli.cmd {
         Cmd::Scan(a) => scan(a, m.subcommand_matches("scan").expect("a scan"), None),
         Cmd::Relative(a) => relative(a),
@@ -1183,11 +1224,11 @@ fn main() -> ExitCode {
         Cmd::Simulate(a) => simulate(a),
     };
     match r {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(mmom::Error::Output { source, .. }) if source.kind() == std::io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
-        Err(e) => {
-            eprintln!("mmom: {e}");
-            ExitCode::FAILURE
+        Ok(()) => {
+            drop(run);
+            ExitCode::SUCCESS
         }
+        Err(mmom::Error::Output { source, .. }) if source.kind() == std::io::ErrorKind::BrokenPipe => run.exit(0),
+        Err(e) => run.fail(e.to_string()),
     }
 }

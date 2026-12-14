@@ -281,6 +281,32 @@ fn bad_inputs_are_named() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("/nonexistent/genome.fa"));
 }
 
+/// The run log (mm-io's): a start line, steps and a summary on stderr; `-q`
+/// leaves only a failure's summary and error; `--log` keeps the steps in a
+/// file whatever the level; the data are the same.
+#[test]
+fn the_run_log_follows_the_flags() {
+    let path = genome();
+    let g = path.to_str().unwrap();
+    let run = |args: &[&str]| Command::new(env!("CARGO_BIN_EXE_mmom")).args(args).env_remove("MM_LOG").output().unwrap();
+    let plain = run(&["check", g, "-t", "2"]);
+    let err = String::from_utf8_lossy(&plain.stderr);
+    assert!(err.starts_with("mmom ") && err.contains(" check · started ") && err.contains("2 threads"), "{err}");
+    assert!(err.contains("mmom done in ") && err.contains("peak memory"), "{err}");
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("runlog");
+    fs::create_dir_all(&dir).unwrap();
+    let log = dir.join("run.log");
+    let _ = fs::remove_file(&log);
+    let quiet = run(&["check", g, "-q", "--log", log.to_str().unwrap()]);
+    assert!(quiet.status.success() && quiet.stderr.is_empty(), "{}", String::from_utf8_lossy(&quiet.stderr));
+    assert_eq!(quiet.stdout, plain.stdout);
+    let text = fs::read_to_string(&log).unwrap();
+    assert!(text.contains(" check · started ") && text.contains("done in "), "{text}");
+    let failed = run(&["check", "-q", "/nonexistent/genome.fa"]);
+    let err = String::from_utf8_lossy(&failed.stderr);
+    assert!(!failed.status.success() && err.contains("mmom failed after ") && err.contains("mmom: error: ") && !err.contains("started"), "{err}");
+}
+
 /// Rows of a TSV table after any `#` lines, as maps from column to value.
 type Row = std::collections::HashMap<String, String>;
 

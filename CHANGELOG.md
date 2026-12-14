@@ -26,6 +26,11 @@
   forms out of the reads (the graph keeps their side pieces), and with reads `repeats.tsv` says which
   (`reads`: `all` or `none`). Without either option, simulate's output is byte-identical to
   0.2.0's (checked on five runs: default, reads, tetraploid, isoform chains, relative).
+- The run log of the mm* tools (mm-io 0.2's `mmio::log`): a start line with the inputs, steps with
+  the time since the start, progress while the reads are read across sites, and a summary with the
+  time, CPU and peak memory on stderr; `-q`, `-v`/`-vv`, `--log FILE` and `MM_LOG`. Each line that
+  began `mmom: ` now begins `mmom [h:mm:ss] `, its text unchanged; warnings read `mmom: warning: `
+  and errors `mmom: error: `. The tables are unchanged.
 - `bench/spans/`: read lengths of 38 ToL genomes and how many reads would cross each tested
   stretch and graph side piece, the measurements behind the spanning-read tier; the spans against
   planted truth and on the twenty pilot genomes; the side-piece walks against planted recombining

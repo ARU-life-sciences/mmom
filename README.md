@@ -25,6 +25,12 @@ A ToL or other INSDC release names its organelles in the headers (`organelle: mi
 them: `--organelle mito=MT.fa` (repeatable), or `--assign mito=ctg12,ctg40` for assembly
 sequences. Organelle sequences are taken as circular unless listed with `--linear`.
 
+mmom reports on stderr as the mm* tools do (mm-io's run log): a start line with the inputs and
+threads, each step with the time since the start, a line every 30 seconds while `--span` reads
+the reads, and a summary with the wall time, CPU time and peak memory (the number to size a job's
+memory from). `-q` leaves only warnings and errors, `-v` adds details, and `--log FILE` keeps
+everything, with clock times, in a file; `MM_LOG=quiet|verbose` sets the level for a pipeline.
+
 mmom searches the organelles against the nucleus, and each organelle against the others (the
 plastid against the mitochondrion), with mmat's dc-megablast (e-value 1e-10 or less, alignments of
 100 columns or more). Alignments whose host sides (the nucleus; of two organelles, the
