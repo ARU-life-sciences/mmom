@@ -9,15 +9,27 @@
   organelle), or `unsupported` where no read holds the assembly there. Each distinct stretch is
   tested once, however many events share it. With `--kmers` too, the k-mers come from the table
   and only this pass reads the files. The other tables are byte-identical with `--span` or without.
+- Reads across a graph's side paths: with a graph and `--span` (`mmom graph --span`, or `scan`/`reads`
+  with `--graph`), each walk from a segment at the graph's depth through a side piece with no k-mer
+  of its own into another is tested the same way, in the same pass over the reads: `sidespans.tsv` gives the reads holding
+  it, the depth of the molecules that do and its share of the organelle's, and a call (`organelle`,
+  `minor_organelle`, `nuclear_depth`, `low`, `absent`). This tests the pieces with no k-mer of their
+  own, which `sidepaths.tsv` can only call `shared`. Walk anchors may be repeated (up to 8 copies in
+  the assembled sequence), since a read crosses only from one flank to the other at the walk's
+  length.
 - `mmom simulate --site-changes N`: each insertion also deletes 1 to N host bases at its site or
   duplicates the 1 to N bases before it, or neither; haplotypes without the copy have the site as it
   was, and `truth.tsv` gains a `site` column.
 - `mmom simulate --recombining N`: pairs of exact repeats in the mitochondrion, with reads of the
   recombinant arrangements at a share of the organelle's depth (`--recombinant`), their side pieces
-  in `mito.gfa`, and `repeats.tsv`. Without either option, simulate's output is byte-identical to
+  in `mito.gfa`, and `repeats.tsv`. `--unread` also leaves that share of the repeats' recombinant
+  forms out of the reads (the graph keeps their side pieces), and with reads `repeats.tsv` says which
+  (`reads`: `all` or `none`). Without either option, simulate's output is byte-identical to
   0.2.0's (checked on five runs: default, reads, tetraploid, isoform chains, relative).
 - `bench/spans/`: read lengths of 38 ToL genomes and how many reads would cross each tested
-  stretch and graph side piece, the measurements behind the spanning-read tier.
+  stretch and graph side piece, the measurements behind the spanning-read tier; the spans against
+  planted truth and on the twenty pilot genomes; the side-piece walks against planted recombining
+  repeats and on the 18 flagged mitochondrial graphs.
 
 ## 0.2.0 (Brizochloa)
 

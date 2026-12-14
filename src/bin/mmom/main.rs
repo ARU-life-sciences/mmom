@@ -178,8 +178,10 @@ struct ReadArgs {
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=8))]
     ploidy: Option<u32>,
     /// With --reads (FASTA or FASTQ): also test each stretch with the reads that cross it whole,
-    /// from one flank to the other, as holding the insert or the site without it, giving spans.tsv.
-    /// With --kmers too, the k-mers come from the table and only this pass reads the files
+    /// from one flank to the other, as holding the insert or the site without it, giving spans.tsv;
+    /// and with a graph, each walk through its shared side paths (no k-mer of their own) by the
+    /// reads holding it, giving sidespans.tsv. With --kmers too, the k-mers come from the table and only this pass reads
+    /// the files
     #[arg(long, requires = "reads")]
     span: bool,
 }
@@ -375,7 +377,9 @@ struct SimulateArgs {
     /// and, drawn evenly, as many more as leave at least one without it; one of two in a diploid)
     #[arg(long, default_value_t = 0.25, alias = "one-haplotype")]
     some_haplotypes: f64,
-    /// With --reads: the share of transfers in no read (the assembly has them, no molecule does)
+    /// With --reads: the share of transfers in no read (the assembly has them, no molecule does),
+    /// and of recombining repeats whose recombinant forms are in no read (the graph has their side
+    /// pieces, no molecule does)
     #[arg(long, default_value_t = 0.1)]
     unread: f64,
     /// With --reads and numt+mtpt-isoform: each isoform's depth, as a share of the organelle's
@@ -577,6 +581,9 @@ fn scan(a: &ScanArgs, m: &ArgMatches, saved: Option<&mmom::state::Saved>) -> mmo
         eprintln!("mmom: {}", describe_reads(&ev));
         if let Some(sp) = &ev.spans {
             eprintln!("mmom: {}", describe_spans(sp));
+            if !graphs.is_empty() {
+                eprintln!("mmom: {}", describe_walks(sp));
+            }
         }
         run_reads = Some(ev);
         sidepaths = s;
@@ -661,9 +668,6 @@ fn describe_sidepaths(a: &mmom::graph::Assessment) -> String {
 /// `mmom graph`: an organelle's graph read against its assembled sequence and the reads.
 fn graph(a: &GraphArgs) -> mmom::Result<()> {
     let r = a.reads.reads()?.ok_or_else(|| mmom::Error::Invalid("give the reads: --kmers TABLE, or --reads FILE".into()))?;
-    if !r.span.is_empty() {
-        return Err(mmom::Error::Invalid("--span is for scan and reads: a graph's side pieces are read by their k-mers".into()));
-    }
     let prov = mmio::provenance!()
         .args(std::env::args_os().skip(1))
         .off(a.no_provenance)
@@ -734,6 +738,13 @@ fn graph(a: &GraphArgs) -> mmom::Result<()> {
         describe_sidepaths(&assessed),
         t.elapsed().as_secs_f64()
     );
+    let spans = if r.span.is_empty() {
+        None
+    } else {
+        let sp = mmom::spans::gather_walks(&g, genomes[g.comp], &assessed, &depth, &r, k, a.threads)?;
+        eprintln!("mmom: {}", describe_walks(&sp));
+        Some(sp)
+    };
     let seq_names: Vec<String> = (0..genomes[g.comp].0.len()).map(|s| genomes[g.comp].0.name(s).to_string()).collect();
     std::fs::create_dir_all(&a.out).map_err(|e| mmom::Error::Output { path: a.out.clone(), source: e })?;
     let graphs = [g];
@@ -741,11 +752,18 @@ fn graph(a: &GraphArgs) -> mmom::Result<()> {
     let nm = |_: &mmom::graph::Graph| name.clone();
     let sq = |_: &mmom::graph::Graph, s: usize| seq_names[s].clone();
     type Writer<'a> = &'a dyn Fn(&mut dyn std::io::Write) -> std::io::Result<()>;
-    let tables: [(&str, Writer); 3] = [
-        ("graph.tsv", &|w| mmom::output::graph_segments(w, &graphs, &nm, &sq)),
-        ("links.tsv", &|w| mmom::output::links(w, &graphs, &nm, &sq)),
-        ("sidepaths.tsv", &|w| mmom::output::sidepaths(w, &graphs, &evidence, &nm)),
-    ];
+    let side = |w: &mut dyn std::io::Write| match &spans {
+        Some(sp) => mmom::output::sidespans(w, &graphs, sp, &nm),
+        None => Ok(()),
+    };
+    let segs = |w: &mut dyn std::io::Write| mmom::output::graph_segments(w, &graphs, &nm, &sq);
+    let links = |w: &mut dyn std::io::Write| mmom::output::links(w, &graphs, &nm, &sq);
+    let paths = |w: &mut dyn std::io::Write| mmom::output::sidepaths(w, &graphs, &evidence, &nm);
+    let mut tables: Vec<(&str, Writer)> = vec![("graph.tsv", &segs), ("links.tsv", &links), ("sidepaths.tsv", &paths)];
+    if spans.is_some() {
+        tables.push(("sidespans.tsv", &side));
+    }
+    let n_tables = tables.len();
     for (file, f) in tables {
         let path = a.out.join(file);
         let err = |e| mmom::Error::Output { path: path.clone(), source: e };
@@ -755,8 +773,26 @@ fn graph(a: &GraphArgs) -> mmom::Result<()> {
         }
         f(&mut w).and_then(|_| std::io::Write::flush(&mut w)).map_err(err)?;
     }
-    eprintln!("mmom: wrote 3 files to {}", a.out.display());
+    eprintln!("mmom: wrote {n_tables} files to {}", a.out.display());
     Ok(())
+}
+
+/// One line on the reads across the walks through side paths.
+fn describe_walks(sp: &mmom::spans::Spans) -> String {
+    let calls: Vec<String> = mmom::spans::WalkCall::ALL
+        .iter()
+        .map(|&c| (c, sp.walks.iter().filter(|s| s.call == c).count()))
+        .filter(|x| x.1 > 0)
+        .map(|(c, n)| format!("{n} {}", c.name()))
+        .collect();
+    format!(
+        "reads across shared side paths ({} reads, {:.1} Gb): {} walks: {} ({:.1} s)",
+        sp.reads,
+        sp.bases as f64 / 1e9,
+        sp.walks.len(),
+        if calls.is_empty() { "none".to_string() } else { calls.join(", ") },
+        sp.seconds
+    )
 }
 
 /// One line on the reads across whole stretches.
@@ -1076,11 +1112,8 @@ fn simulate(a: &SimulateArgs) -> mmom::Result<()> {
     if sim.planted.iter().any(|p| p.kind == mmom::simulate::Kind::NumtMtptIsoform) || !sim.repeats.is_empty() {
         write("mito.gfa", &|w| mmom::simulate::write_graph(w, &comps, &sim).map(|_| ()))?;
     }
-    if plan.recombining > 0 {
-        if sim.repeats.len() < plan.recombining {
-            eprintln!("mmom: {} pairs of recombining repeats planted of {} asked for (no room left)", sim.repeats.len(), plan.recombining);
-        }
-        write("repeats.tsv", &|w| mmom::simulate::write_repeats(w, &comps, &sim))?;
+    if plan.recombining > 0 && sim.repeats.len() < plan.recombining {
+        eprintln!("mmom: {} pairs of recombining repeats planted of {} asked for (no room left)", sim.repeats.len(), plan.recombining);
     }
     let haps = match a.reads {
         Some(depth) => {
@@ -1119,6 +1152,9 @@ fn simulate(a: &SimulateArgs) -> mmom::Result<()> {
         }
         None => None,
     };
+    if plan.recombining > 0 {
+        write("repeats.tsv", &|w| mmom::simulate::write_repeats(w, &comps, &sim, haps.as_ref()))?;
+    }
     write("truth.tsv", &|w| {
         if prov.wanted(None) {
             prov.write_table(w)?;

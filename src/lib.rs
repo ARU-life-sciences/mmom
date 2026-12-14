@@ -271,7 +271,7 @@ pub fn evidence(
 ) -> Result<(reads::Evidence, Vec<Option<graph::Assessment>>)> {
     let (mut ev, sidepaths) = evidence_kmers(comps, matches, events, r, graphs, chains, threads)?;
     if !r.span.is_empty() {
-        ev.spans = Some(spans::gather(comps, matches, events, &ev, threads)?);
+        ev.spans = Some(spans::gather(comps, matches, events, &ev, graphs, &sidepaths, threads)?);
     }
     Ok((ev, sidepaths))
 }

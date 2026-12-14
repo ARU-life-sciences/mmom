@@ -348,6 +348,28 @@ k-mers can't test). `mmom
 graph` does this for a graph alone, its assembled sequence and a k-mer table, with the nuclear
 depth from the table's histogram (or `--depth` where it has no clear peak).
 
+With `--span` as well, the reads test each shared piece across the graph (`sidespans.tsv`), which
+its k-mers can't. (A piece with k-mers of its own is often a near copy of a segment between the
+same two, an allele or a nuclear copy, whose reads would cross its walk within the allowance a read
+is placed by; its own k-mers test it.) Each walk from a segment at the graph's depth through the
+piece into another
+(up to 16 a piece; a piece linked on one side only has none) is tested like a stretch. Its middle
+is the repeat the piece switches across, where the two segments' overlaps meet on the walk (as in
+oatk's graphs), or else the piece's own bases. Its anchors are the k-mers of the kilobase of flank
+either side that are once in its flanks, not in its middle and at most 8 times in the assembled
+sequence with the low segments masked: the segments either side of a piece are often repeats, and
+contigs resolved from such a graph can hold each link's overlap twice. So a read crosses a walk
+only with anchors from both flanks, in order and as far apart as on the walk (or on the walk
+without its middle), between the last left anchor before a right one (a small circle can hold a
+flank twice in one read). The reads placed holding the walk, as a share of those crossing and over
+the share of reads long enough to cross, give the depth of the molecules holding it, and its share
+of the organelle's depth: `organelle` at half or more, `minor_organelle` below, `nuclear_depth` at
+up to 1.5 times the nucleus's depth (a nuclear copy, or a form as rare), `low` under half a
+haplotype's depth, `absent` where no read holds it and one haplotype's depth would give 5
+crossing, `unclear` where most reads placed hold neither the walk nor the walk without its middle,
+`too_few`, `too_long` or `no_anchors`. On simulated recombining repeats the share comes within 11%
+of the planted one (`bench/spans/`).
+
 ## Outputs
 
 All coordinates are 0-based and half-open (as BED). Each table starts with a `#mm {...}`
@@ -370,6 +392,7 @@ provenance line (leave it out with `--no-provenance`).
 | `graph.tsv` | segment of each graph (with `--graph`): length, depth from its tags and over the graph's, low, its piece, where it lies on the assembled sequence |
 | `links.tsv` | link of each graph: overlap, `assembled`, `isoform`, `open` or `unplaced`, whether the assembled sequence holds the overlap twice, and an isoform's out and in places |
 | `sidepaths.tsv` | low piece of each graph: segments, bases, depth and ratio, embedded (a side path), bases on the assembled sequence, links to the rest; with reads its own k-mers, their median count, the organelle's and nucleus's depths, the shares in the nuclear assembly and the plastid, joins tested and unsupported, the verdict |
+| `sidespans.tsv` | walk through a shared side path (no k-mer of its own) tested with the reads crossing it whole (with a graph and `--span`): compartment, piece, its segments, the middle's bases, anchors on each side, reads expected to cross at the organelle's depth and found crossing, reads placed and of them holding the walk, the walk without its middle, or neither, the depth of the molecules holding it, the organelle's and nucleus's depths, its share of the organelle's, the call |
 | `spans.tsv` | stretch tested with the reads crossing it whole (with `--span`): event, side, compartment, sequence, the two breakpoints and the bases between, single-copy anchors on each side, reads expected to cross and found crossing, reads placed and of them holding the insert, the site without it, or neither, the share holding it, the depth and the depth copies of its anchors elsewhere bring, the call and the haplotypes |
 | `reads.tsv` | the reads: table or files, k, where the depth came from and the histogram's peaks, the depth over all the copies and of one, the copies and where they came from with the fit's weights, each organelle's depth, events and junctions tested, junctions by call, events by support and by haplotypes |
 | `state.tsv` | not a table: what `mmom relative` and `mmom reads` need (the scan's arguments and directory, the compartments' fingerprints, the search's alignments and the gene calls) |

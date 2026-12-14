@@ -65,6 +65,8 @@ pub const MAX_PLACEMENTS: usize = 64;
 const PLACE_K: usize = 31;
 /// K-mers counted each side of a side path's join, past the crossing ones.
 const JOIN_SIDE: usize = 60;
+/// Walks kept through one piece, at most (a tangle of low segments has many).
+pub const MAX_WALKS: usize = 16;
 
 /// Where a segment lies on the compartment's assembled sequences.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -701,6 +703,190 @@ impl Graph {
     }
 }
 
+/// A walk through a side path: from a segment at the graph's depth through
+/// the piece's segments into another at the graph's depth, as a molecule
+/// holding the piece reads ([`Graph::walks`]). Reads that cross its middle
+/// from one of those segments to the other hold the piece's arrangement
+/// ([`crate::spans`]).
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct Walk {
+    /// The piece (an index into [`Graph::pieces`]).
+    pub piece: usize,
+    /// Its segments, oriented, as the tables name them: `u174-,u10+,u61-`.
+    pub label: String,
+    /// Its bases (upper case), from up to the flank asked for before the
+    /// middle to as far past it: past the segments either side, on along the
+    /// graph's-depth segments while each has one such neighbour that way.
+    pub bases: Vec<u8>,
+    /// The middle, `bases[middle.0..middle.1]`. Where the segments entering
+    /// and leaving the piece overlap on the walk, it is that overlap: bases
+    /// both hold, a repeat the piece switches across (shorter than the k of
+    /// an assembler's graph, which leaves it so; a piece with no k-mer of its
+    /// own is one). Otherwise it is what lies between them: the piece's own
+    /// bases, or the bases the segments next to them leave out.
+    pub middle: (usize, usize),
+}
+
+impl Graph {
+    /// `genome` (the compartment's assembled sequences) with every low
+    /// segment's placements masked (N): the forms the graph's depth reads.
+    /// A walk's anchors are counted there ([`crate::spans`]); an
+    /// assembler may write the recombinant forms out as small circles of
+    /// low segments, which hold the flanks again.
+    pub fn masked(&self, genome: &mmat::Genome) -> mmat::Genome {
+        let mut seqs: Vec<(Vec<u8>, Vec<u8>)> = (0..genome.len())
+            .map(|s| {
+                let mut v = Vec::new();
+                genome.letters(s, 0, genome.seq_len(s), &mut v);
+                (genome.name(s).as_bytes().to_vec(), v)
+            })
+            .collect();
+        for seg in self.segments.iter().filter(|s| s.low) {
+            for p in &seg.placements {
+                let v = &mut seqs[p.seq].1;
+                let n = v.len().max(1) as u64;
+                for x in p.start..p.end {
+                    v[(x % n) as usize] = b'N';
+                }
+            }
+        }
+        mmat::Genome::from_seqs(seqs.iter().map(|(n, s)| (n.as_slice(), s.as_slice())))
+    }
+
+    /// Each embedded piece's walks from a segment at the graph's depth to
+    /// another (at most [`MAX_WALKS`] a piece; a walk and its reverse
+    /// complement once, as the one whose label sorts first), with up to
+    /// `flank` bases either side of the middle. A piece linked to the rest
+    /// of the graph on one side only has none.
+    pub fn walks(&self, flank: usize) -> Vec<Walk> {
+        let n = self.segments.len();
+        // oriented segments, 2 * segment + reversed: the steps out of and into each, with their overlaps
+        let mut out: Vec<Vec<(usize, usize)>> = vec![Vec::new(); 2 * n];
+        let mut into: Vec<Vec<(usize, usize)>> = vec![Vec::new(); 2 * n];
+        for l in &self.links {
+            let (a, b, o) = (2 * l.from + usize::from(l.from_reverse), 2 * l.to + usize::from(l.to_reverse), l.overlap as usize);
+            for (x, y) in [(a, b), (b ^ 1, a ^ 1)] {
+                if !out[x].contains(&(y, o)) {
+                    out[x].push((y, o));
+                    into[y].push((x, o));
+                }
+            }
+        }
+        let bases = |o: usize| -> Vec<u8> {
+            let s = &self.segments[o / 2].seq;
+            if o % 2 == 1 { revcomp(s) } else { s.clone() }
+        };
+        let name = |o: usize| format!("{}{}", self.segments[o / 2].name, if o % 2 == 1 { '-' } else { '+' });
+        let main = |o: usize| !self.segments[o / 2].low;
+        let mut walks = Vec::new();
+        for (pi, p) in self.pieces.iter().enumerate() {
+            if !p.embedded {
+                continue;
+            }
+            let inside = |o: usize| self.segments[o / 2].piece == Some(pi);
+            // each path: oriented segments, each with its overlap with the one before
+            let mut paths: Vec<Vec<(usize, usize)>> = Vec::new();
+            let mut seen: HashSet<String> = HashSet::new();
+            let mut steps = 0usize;
+            'piece: for &s in &p.segments {
+                for o in [2 * s, 2 * s + 1] {
+                    for &(prev, ov) in into[o].iter().filter(|x| main(x.0)) {
+                        let mut stack = vec![vec![(prev, 0), (o, ov)]];
+                        while let Some(path) = stack.pop() {
+                            steps += 1;
+                            if steps > 100_000 {
+                                break 'piece;
+                            }
+                            let last = path[path.len() - 1].0;
+                            for &(next, ov) in &out[last] {
+                                let mut q = path.clone();
+                                q.push((next, ov));
+                                if inside(next) {
+                                    if path.iter().all(|x| x.0 / 2 != next / 2) {
+                                        stack.push(q);
+                                    }
+                                    continue;
+                                }
+                                if !main(next) {
+                                    continue;
+                                }
+                                // the walk read the other way: the reverse complements, in reverse
+                                let r: Vec<(usize, usize)> = (0..q.len()).rev().map(|i| (q[i].0 ^ 1, if i + 1 < q.len() { q[i + 1].1 } else { 0 })).collect();
+                                let label = |w: &[(usize, usize)]| w.iter().map(|x| name(x.0)).collect::<Vec<_>>().join(",");
+                                let (lq, lr) = (label(&q), label(&r));
+                                let (w, l) = if lr < lq { (r, lr) } else { (q, lq) };
+                                if seen.insert(l) {
+                                    paths.push(w);
+                                    if paths.len() >= MAX_WALKS {
+                                        break 'piece;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            paths.sort_by_cached_key(|w| w.iter().map(|x| name(x.0)).collect::<Vec<_>>().join(","));
+            for w in paths {
+                let mut seq = bases(w[0].0);
+                let entering_end = seq.len();
+                let mut leaving_start = 0;
+                for (i, &(x, ov)) in w.iter().enumerate().skip(1) {
+                    let b = bases(x);
+                    let ov = ov.min(b.len()).min(seq.len());
+                    if i + 1 == w.len() {
+                        leaving_start = seq.len() - ov;
+                    }
+                    seq.extend_from_slice(&b[ov..]);
+                }
+                let (mut m0, mut m1) = (entering_end.min(leaving_start), entering_end.max(leaving_start));
+                // on along the graph's-depth segments, while there is one that way
+                let (mut first, mut last) = (w[0].0, w[w.len() - 1].0);
+                let mut before: Vec<Vec<u8>> = Vec::new();
+                let (mut ahead, mut got) = (0usize, 0usize);
+                for _ in 0..64 {
+                    if m0 + ahead >= flank {
+                        break;
+                    }
+                    let prev: Vec<&(usize, usize)> = into[first].iter().filter(|x| main(x.0)).collect();
+                    let [&(x, ov)] = prev[..] else { break };
+                    let b = bases(x);
+                    let add = b[..b.len() - ov.min(b.len())].to_vec();
+                    if add.is_empty() {
+                        break;
+                    }
+                    ahead += add.len();
+                    before.push(add);
+                    first = x;
+                }
+                let mut whole: Vec<u8> = before.into_iter().rev().flatten().collect();
+                whole.extend_from_slice(&seq);
+                (m0, m1) = (m0 + ahead, m1 + ahead);
+                for _ in 0..64 {
+                    if whole.len() - m1 >= flank || got >= flank {
+                        break;
+                    }
+                    let next: Vec<&(usize, usize)> = out[last].iter().filter(|x| main(x.0)).collect();
+                    let [&(x, ov)] = next[..] else { break };
+                    let b = bases(x);
+                    let add = &b[ov.min(b.len())..];
+                    if add.is_empty() {
+                        break;
+                    }
+                    got += add.len();
+                    whole.extend_from_slice(add);
+                    last = x;
+                }
+                let (lo, hi) = (m0.saturating_sub(flank), (m1 + flank).min(whole.len()));
+                let label = w.iter().map(|x| name(x.0)).collect::<Vec<_>>().join(",");
+                walks.push(Walk { piece: pi, label, bases: whole[lo..hi].to_vec(), middle: (m0 - lo, m1 - lo) });
+            }
+        }
+        walks
+    }
+}
+
 /// What the reads say of a graph's low pieces ([`Graph::assess`]).
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -1003,6 +1189,59 @@ mod tests {
         assert_eq!(verdict(Some(30.0), 500, 2, 2, None, None, n, 2, o), Absent);
         assert_eq!(verdict(None, 0, 2, 0, None, None, n, 2, o), Shared);
         assert_eq!(verdict(None, 500, 2, 0, None, None, n, 2, o), Untested);
+    }
+
+    #[test]
+    fn walks_cross_the_repeat_a_piece_switches_across() {
+        // oatk's kind: l ends in a repeat r that m starts with, n ends in it and q starts with it;
+        // the piece p is l's last 800 bases (500 + r) then q's first 500 past r, overlapping each
+        let (u1, r, u2, u3, u4) = (bases(11, 2700), bases(12, 300), bases(13, 1500), bases(14, 1500), bases(15, 2000));
+        let l = [&u1[..], &r].concat();
+        let m = [&r[..], &u2].concat();
+        let n = [&u3[..], &r].concat();
+        let q = [&r[..], &u4].concat();
+        let piece = [&u1[2200..], &r, &u4[..500]].concat();
+        let mt = [&l[..], &u2, &n[..u3.len()], &q].concat();
+        let c = comps(&mt);
+        let segs = vec![seg("l", &l, 100.0), seg("m", &m, 100.0), seg("n", &n, 100.0), seg("q", &q, 100.0), seg("p", &piece, 10.0)];
+        let links = vec![link(0, false, 1, false, 300), link(2, false, 3, false, 300), link(0, false, 4, false, 800), link(4, false, 3, false, 800)];
+        let g = Graph::new("t.gfa".into(), &c.list[1].genome, &c.list[1].circular, 1, segs, links);
+        assert_eq!(g.pieces.len(), 1);
+        let w = g.walks(1000);
+        assert_eq!(w.len(), 1);
+        assert_eq!(w[0].label, "l+,p+,q+");
+        // the middle is the repeat; a kilobase of l before it, of q after it
+        assert_eq!(w[0].middle, (1000, 1300));
+        assert_eq!(&w[0].bases[1000..1300], &r[..]);
+        assert_eq!(&w[0].bases[..1000], &u1[1700..]);
+        assert_eq!(&w[0].bases[1300..], &u4[..1000]);
+        // the same links read on the other strand give the same walk
+        let segs: Vec<Segment> = g.segments.iter().map(|s| seg(&s.name, &s.seq, s.depth.unwrap())).collect();
+        let links = vec![link(1, true, 0, true, 300), link(3, true, 2, true, 300), link(4, true, 0, true, 800), link(3, true, 4, true, 800)];
+        let g2 = Graph::new("t.gfa".into(), &c.list[1].genome, &c.list[1].circular, 1, segs, links);
+        assert_eq!(g2.walks(1000), w);
+    }
+
+    #[test]
+    fn walks_without_overlaps_hold_the_piece_and_reach_on_for_flank() {
+        // the simulator's kind: a -> b -> d at the graph's depth, the piece p from b to c with no
+        // overlaps; b is short, so the flank goes on into a, b's one neighbour before it
+        let (a, b, d, c, x) = (bases(21, 400), bases(22, 400), bases(23, 3000), bases(24, 2500), bases(25, 1200));
+        let mt = [&a[..], &b, &d, &c].concat();
+        let cc = comps(&mt);
+        let segs = vec![seg("a", &a, 100.0), seg("b", &b, 100.0), seg("d", &d, 100.0), seg("c", &c, 100.0), seg("p", &x, 10.0)];
+        let links = vec![link(0, false, 1, false, 0), link(1, false, 2, false, 0), link(2, false, 3, false, 0), link(1, false, 4, false, 0), link(4, false, 3, false, 0)];
+        let g = Graph::new("t.gfa".into(), &cc.list[1].genome, &cc.list[1].circular, 1, segs, links);
+        let w = g.walks(1000);
+        assert_eq!(w.len(), 1);
+        assert_eq!(w[0].label, "b+,p+,c+");
+        assert_eq!(w[0].middle, (800, 2000));
+        assert_eq!(w[0].bases, [&a[..], &b, &x, &c[..1000]].concat());
+        // linked on one side only, a piece has no walk
+        let segs: Vec<Segment> = g.segments.iter().map(|s| seg(&s.name, &s.seq, s.depth.unwrap())).collect();
+        let links = vec![link(0, false, 1, false, 0), link(1, false, 2, false, 0), link(2, false, 3, false, 0), link(1, false, 4, false, 0)];
+        let g2 = Graph::new("t.gfa".into(), &cc.list[1].genome, &cc.list[1].circular, 1, segs, links);
+        assert!(g2.pieces[0].embedded && g2.walks(1000).is_empty());
     }
 
     #[test]

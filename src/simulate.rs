@@ -540,7 +540,9 @@ pub struct ReadPlan {
     pub het: f64,
     /// The share of transfers into the nucleus on some haplotypes only.
     pub some: f64,
-    /// The share of transfers in no read.
+    /// The share of transfers in no read; and of recombining repeats whose
+    /// recombinant forms are in no read (the graph still has their side
+    /// pieces: pieces an assembler made).
     pub unread: f64,
     /// Each isoform's depth (of a [`Kind::NumtMtptIsoform`]), as a share of
     /// its organelle's.
@@ -596,8 +598,12 @@ pub struct Haplotypes {
     others: Vec<Vec<Vec<u8>>>,
     /// Molecules read beside the assembly's, each with its organelle's index
     /// and its depth as a share of the organelle's: each isoform chain's
-    /// isoform join, then each recombining repeat's two recombinant joins.
+    /// isoform join, then each recombining repeat's two recombinant joins
+    /// (those in the reads).
     molecules: Vec<(usize, Vec<u8>, f64)>,
+    /// Per recombining repeat, whether its recombinant forms are in the
+    /// reads ([`ReadPlan::unread`]).
+    pub repeats: Vec<bool>,
 }
 
 /// Bases of an isoform's molecule each side of its join, in reads.
@@ -690,8 +696,14 @@ pub fn haplotypes(comps: &Compartments, sim: &Simulated, plan: &ReadPlan, seed: 
             (a.comp, m, plan.isoform)
         })
         .collect();
-    // each recombining repeat's recombinant joins: X-R-W and Z-R-Y
+    // each recombining repeat's recombinant joins, X-R-W and Z-R-Y, unless in no read
+    let mut repeats = Vec::with_capacity(sim.repeats.len());
     for r in &sim.repeats {
+        let read = rng.unit() >= plan.unread;
+        repeats.push(read);
+        if !read {
+            continue;
+        }
         let c = r.first.comp;
         let side = |st: &Stretch, before: bool| -> Vec<u8> {
             let seq = &sim.seqs[c][st.seq];
@@ -706,7 +718,7 @@ pub fn haplotypes(comps: &Compartments, sim: &Simulated, plan: &ReadPlan, seed: 
             molecules.push((c, m, r.share));
         }
     }
-    Ok(Haplotypes { zygosity, ploidy: p_all, first, others, molecules })
+    Ok(Haplotypes { zygosity, ploidy: p_all, first, others, molecules, repeats })
 }
 
 /// Writes HiFi-like reads of the haplotypes as FASTA (`>r1`, ...; one line
@@ -1248,14 +1260,17 @@ pub fn write_graph(w: &mut impl Write, comps: &Compartments, sim: &Simulated) ->
 /// the organelle's (`share`), the share of the reads crossing from a copy's
 /// flank into the repeat that hold a recombinant join (`read_share`,
 /// share / (1 + share): the assembled arrangement is read at the organelle's
-/// full depth beside them), and the side pieces in `mito.gfa`.
-pub fn write_repeats(w: &mut impl Write, comps: &Compartments, sim: &Simulated) -> io::Result<()> {
-    writeln!(w, "repeat\tlength\tfirst\tsecond\tshare\tread_share\tpieces")?;
+/// full depth beside them), and the side pieces in `mito.gfa`; with reads
+/// ([`haplotypes`]) a last column, `reads`: `all` where the recombinant forms
+/// are in the reads, `none` where they are in no read (the side pieces are
+/// the graph's alone).
+pub fn write_repeats(w: &mut impl Write, comps: &Compartments, sim: &Simulated, haps: Option<&Haplotypes>) -> io::Result<()> {
+    writeln!(w, "repeat\tlength\tfirst\tsecond\tshare\tread_share\tpieces{}", if haps.is_some() { "\treads" } else { "" })?;
     let name = |s: &Stretch| comps.list[s.comp].genome.name(s.seq).to_string();
     for (i, r) in sim.repeats.iter().enumerate() {
         writeln!(
             w,
-            "R{n}\t{}\t{}:{}-{}\t{}:{}-{}\t{:.4}\t{:.4}\tr{n}a,r{n}b",
+            "R{n}\t{}\t{}:{}-{}\t{}:{}-{}\t{:.4}\t{:.4}\tr{n}a,r{n}b{}",
             r.first.len(),
             name(&r.first),
             r.first.start,
@@ -1265,6 +1280,7 @@ pub fn write_repeats(w: &mut impl Write, comps: &Compartments, sim: &Simulated) 
             r.second.end,
             r.share,
             r.share / (1.0 + r.share),
+            haps.map_or(String::new(), |h| format!("\t{}", if h.repeats[i] { "all" } else { "none" })),
             n = i + 1
         )?;
     }
@@ -1706,10 +1722,20 @@ mod tests {
         let got = recombinant as f64 / (assembled + recombinant) as f64;
         assert!(recombinant > 60 && (got - 0.1 / 1.1).abs() < 0.02, "{assembled} assembled, {recombinant} recombinant");
         let mut t = Vec::new();
-        write_repeats(&mut t, &c, &sim).unwrap();
+        write_repeats(&mut t, &c, &sim, None).unwrap();
         let t = String::from_utf8(t).unwrap();
         assert_eq!(t.lines().count(), 4);
         assert!(t.lines().nth(1).unwrap().ends_with("\t0.1000\t0.0909\tr1a,r1b"));
+        // with reads, whether the recombinant forms are in them: all are here; with every repeat
+        // in no read, none is, and no recombinant molecule is read
+        let mut t = Vec::new();
+        write_repeats(&mut t, &c, &sim, Some(&haps)).unwrap();
+        assert!(String::from_utf8(t).unwrap().lines().skip(1).all(|l| l.ends_with("\tr1a,r1b\tall") || l.ends_with("\tall")));
+        let none = haplotypes(&c, &sim, &ReadPlan { unread: 1.0, ..rp }, 1).unwrap();
+        assert!(none.molecules.is_empty() && none.repeats.iter().all(|&x| !x));
+        let mut t = Vec::new();
+        write_repeats(&mut t, &c, &sim, Some(&none)).unwrap();
+        assert!(String::from_utf8(t).unwrap().lines().skip(1).all(|l| l.ends_with("\tnone")));
         // shares and lengths that can't be are refused, and so is a genome without a mitochondrion
         assert!(simulate(&c, &Plan { recombinant: (0.0, 0.1), ..plan.clone() }).is_err());
         assert!(simulate(&c, &Plan { repeat_length: (20, 400), ..plan.clone() }).is_err());

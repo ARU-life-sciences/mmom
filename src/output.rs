@@ -22,8 +22,9 @@ use crate::{Compartments, Error, Event, Gene, Match, Result, Run};
 /// `hits.tsv`, `events.tsv`, `events.HOST.bed` for each host compartment with
 /// events, `summary.tsv`, `classes.tsv`, `ages.tsv`, with relatives
 /// `relative.tsv` and `relatives.tsv`, with reads `junctions.tsv` and
-/// `reads.tsv`, and with reads across whole sites `spans.tsv`. Returns the
-/// paths written.
+/// `reads.tsv`, and with reads across whole sites `spans.tsv`; with graphs
+/// `graph.tsv`, `links.tsv` and `sidepaths.tsv`, and with reads across whole
+/// sites `sidespans.tsv`. Returns the paths written.
 pub fn write_all(run: &Run, dir: &Path, prov: &Provenance) -> Result<Vec<PathBuf>> {
     std::fs::create_dir_all(dir).map_err(|e| Error::Output { path: dir.into(), source: e })?;
     let mut written = Vec::new();
@@ -75,6 +76,9 @@ pub fn write_all(run: &Run, dir: &Path, prov: &Provenance) -> Result<Vec<PathBuf
         file("graph.tsv", &|w| graph_segments(w, &run.graphs, &name, &seq))?;
         file("links.tsv", &|w| links(w, &run.graphs, &name, &seq))?;
         file("sidepaths.tsv", &|w| sidepaths(w, &run.graphs, &run.sidepaths, &name))?;
+        if let Some(sp) = run.reads.as_ref().and_then(|ev| ev.spans.as_ref()) {
+            file("sidespans.tsv", &|w| sidespans(w, &run.graphs, sp, &name))?;
+        }
     }
     Ok(written)
 }
@@ -876,6 +880,48 @@ pub fn spans(w: &mut dyn Write, c: &Compartments, evs: &[Event], sp: &crate::spa
             s.elsewhere,
             s.call.name(),
             s.haplotypes.map_or("-".to_string(), |m| format!("{m}/{}", sp.ploidy)),
+        )?;
+    }
+    Ok(())
+}
+
+/// `sidespans.tsv`: one row per walk through a graph's shared side path,
+/// one with no k-mer of its own ([`crate::spans::WalkSpan`]): the
+/// compartment, the piece (as
+/// `sidepaths.tsv` numbers them), the walk's oriented segments, the bases of
+/// its middle, the anchors on each side, the reads expected to cross it were
+/// it at the organelle's depth, those found crossing, those placed and of
+/// them those holding the walk, its middle cut out or neither, the depth of
+/// the molecules holding it, the organelle's and the nucleus's depths, that
+/// depth's share of the organelle's, and the call.
+pub fn sidespans(w: &mut dyn Write, graphs: &[crate::graph::Graph], sp: &crate::spans::Spans, name: &dyn Fn(&crate::graph::Graph) -> String) -> std::io::Result<()> {
+    writeln!(
+        w,
+        "compartment\tpiece\twalk\tmiddle\tanchors_left\tanchors_right\texpected\tcrossing\tplaced\twith\twithout\tother\tdepth\torganelle_depth\tnuclear_depth\tshare\tcall"
+    )?;
+    for s in &sp.walks {
+        let placed = s.placed();
+        let called = s.with > 0 && !matches!(s.call, crate::spans::WalkCall::NoAnchors | crate::spans::WalkCall::TooLong);
+        writeln!(
+            w,
+            "{}\tP{}\t{}\t{}\t{}\t{}\t{:.1}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.1}\t{:.1}\t{}\t{}",
+            name(&graphs[s.graph]),
+            s.piece + 1,
+            s.walk,
+            s.middle,
+            s.anchors[0],
+            s.anchors[1],
+            s.expected,
+            s.crossing,
+            placed,
+            s.with,
+            s.without,
+            s.other,
+            if called { format!("{:.1}", s.depth) } else { "-".to_string() },
+            s.organelle,
+            s.nuclear,
+            if called && s.organelle > 0.0 { format!("{:.4}", s.depth / s.organelle) } else { "-".to_string() },
+            s.call.name(),
         )?;
     }
     Ok(())

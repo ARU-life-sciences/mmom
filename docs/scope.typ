@@ -301,8 +301,9 @@ and what has to be built.
       [Done in stage 3 (@reads): breakpoints placed where similarity ends; junction k-mers and
         zygosity from the table's peaks; each junction k-mer's copies in the assembly by
         compartment; with no table, only the k-mers mmom needs counted from the reads; reads that
-        cross a whole stretch placed on it with the insert or without (@spans). Still to build:
-        spanning reads for the graphs' side pieces and across repeated copies.],
+        cross a whole stretch placed on it with the insert or without (@spans), and those that
+        cross a walk through a graph's shared side piece (@chains). Still to build: spanning reads
+        across repeated copies.],
       [Outputs],
       [mmat `paf`, mmft `Out` (BGZF), mm-io provenance],
       [`events.tsv`, BED per compartment, `genes.tsv`, `junctions.tsv`, `summary.tsv`.],
@@ -536,19 +537,18 @@ the copy.
     `unsupported` by k-mers.],
 ) <tab-spans-truth>
 
-On nineteen of the pilot genomes' own HiFi reads (one core each; Ranunculus is still running),
-spans give a call on haplotypes for 52,797 of 70,850 nuclear stretches (75%): 47,024 on all,
-3,020 on some, 2,744 unclear and 9 low or absent. 17,503 have no anchors. Spans settle 18,594
-of the 19,577 stretches whose two ends the k-mers call differently and 4,434 of the 19,879 the
-k-mers call repeated, and agree with 97% of the k-mers' `all_haplotypes`. They put on all
-haplotypes 4,975 of the 7,541 stretches where the k-mers see the insert on only some, the error
-the k-mers made in the tetraploid simulation. Of 48,548 organelle stretches, 91% are on all
-copies. The step takes 5 minutes (Arabidopsis, 14 Gb of reads) to 2.3 hours (Deschampsia, 369
-Gb) on one core, and LSF charged it under 4 GB.
+On the twenty pilot genomes' own HiFi reads (one core each), spans give a call on haplotypes for
+60,370 of 79,719 nuclear stretches (76%): 53,455 on all, 3,581 on some, 3,318 unclear and 16 low
+or absent. 18,707 have no anchors. Spans settle 22,031 of the 23,152 stretches whose two ends
+the k-mers call differently and 5,127 of the 21,541 the k-mers call repeated, and agree with 97%
+of the k-mers' `all_haplotypes`. They put on all haplotypes 6,010 of the 8,990 stretches where
+the k-mers see the insert on only some, the error the k-mers made in the tetraploid simulation.
+Of 57,610 organelle stretches, 90% are on all copies. The step takes 5 minutes (Arabidopsis, 14
+Gb of reads) to 4.3 hours (Ranunculus, 355 Gb) on one core, and LSF charged it under 4 GB.
 
-Two kinds of place are left to this tier. Stretches without anchors, mostly in repeats, need reads
-placed across repeated copies, its last step. The graphs' 300 side pieces that k-mers cannot test
-(@chains) come next. Reads from SAM, BAM or CRAM wait on a streaming reader in mmkt.
+The same pass tests the graphs' side pieces that k-mers cannot (@chains). Stretches without
+anchors, mostly in repeats, are left to this tier's last step: reads placed across repeated
+copies. Reads from SAM, BAM or CRAM wait on a streaming reader in mmkt.
 
 == Chains and graphs <chains>
 
@@ -601,7 +601,7 @@ in _Eriophorum latifolium_, 6 in _Selaginella selaginoides_, 4 in _Vandenboschia
 _Azolla filiculoides_ and 1 in _Juncus conglomeratus_. One is plastid DNA, and no piece is missing
 from the reads. The other 300 (505,493 bp) have no 31-mer of their own. Each is two or three
 stretches of the graph's main paths joined across a repeat they share (median 328 bp, 10–90%
-45–1,014 bp): a recombination path that k-mers cannot test, which spanning reads could.
+45–1,014 bp): a recombination path that k-mers cannot test, and that spanning reads do (below).
 
 Two things in the graphs bear on the flag itself. oatk's `SC` depth is `KC/LN`, while a segment
 has `LN − k + 1` k-mers (k = 1001), so it understates a 1.5 kb segment's depth threefold: measured
@@ -646,6 +646,24 @@ valley) and asks for the depth, and with `--depth 6` its four nuclear pieces are
     31-mers and the histogram's nuclear peak (wrong for _Vandenboschia_, see the text).],
 ) <tab-sidepaths>
 
+With `--span`, the reads test each shared piece in the same pass as the stretches (@spans). Each
+walk from a segment at the graph's depth, through the piece, into another is a site, its middle
+the repeat the piece switches across. Its anchors may be repeated up to 8 times in the assembled
+sequence, since the segments either side of a piece are often repeats and these contigs can hold
+each overlap twice. A read crosses only from one flank to the other at the walk's length, and is
+placed on the walk by edit distance. The reads holding it, as a depth over the organelle's, give
+the share of molecules with the piece's arrangement. On 20 pairs of recombining repeats planted
+in _Arabidopsis_'s mitochondrion (`bench/spans/`), the 36 read walks give shares 8% under to 11%
+over the planted ones, and the 8 walks of pairs in no read are `absent`. On the 18 graphs (one
+core, 7 minutes to 2.4 hours each), 298 of the 300 shared pieces have walks and 276 are held by
+reads. By their best walk 186 are minor forms of the organelle and 76 as common as its main
+forms; 14 are at the nucleus's depth. None is missing from the reads. 15 have no anchors, 7 are
+unclear (most reads crossing hold neither form) and 2 have no walk. The shares have median 10%,
+from under 1% (15 pieces) to several times the organelle's depth where the arrangement is in a
+repeat (46). oatk's depth for a piece hardly predicts them (Spearman 0.28). Pieces with k-mers of
+their own are not walked: many are near copies of a main segment between the same two, whose
+reads would match their walk within the placement allowance, and their own k-mers test them.
+
 == Interfaces
 
 ```
@@ -654,7 +672,7 @@ mmom scan  GENOME.fa.gz [--organelle mito=MT.fa|MT.gfa] [--organelle plastid=PT.
            [-t N] -o OUT/
 mmom reads OUT/ --kmers TABLE.ktab | --reads hifi.bam ... [-o NEW/]
 mmom graph MT.gfa --assembled MT.fa --kmers TABLE.ktab [--plastid PT.fa] [--nuclear GENOME.fa.gz]
-           [--graph-depth D] -o OUT/
+           [--graph-depth D] [--reads hifi.fa ... --span] -o OUT/
 mmom compare --tree species.nwk  RUN1/ RUN2/ ...        (later)
 mmom simulate GENOME.fa.gz -n N --identity 75-100 --reads 30 -o SIM/
 mmom check   GENOME.fa.gz ...                            (inputs, compartments found, table k)
@@ -722,7 +740,8 @@ Agreement with another tool is not accuracy, so the gates are set on truth.
         planted transfers right than k-mers in two of three genomes.],
       [4], [Chains and graphs: the junction test, gfatk isoforms, side-path flags.],
       [Done (@chains): planted isoform chains found and directed; the 18 graphs' 491 side pieces
-        get a verdict. Spanning reads for the 300 pieces k-mers cannot test come next.],
+        get a verdict, and spanning reads hold 276 of the 300 that k-mers cannot test (planted
+        recombinant shares back within 11%).],
       [5], [Scale and release: 731 plants and 2,000+ animals as LSF arrays; crates.io, GitHub, bioconda.],
       [Every genome done; per-genome CPU within the target.],
       [6], [`mmom compare`: presence and absence across relatives; dating on the tree.],

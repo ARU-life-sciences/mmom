@@ -43,6 +43,20 @@
 //! ([`UNSUPPORTED`]) is `unsupported`: no read holds the assembly here (a
 //! stretch inside a larger one no molecule has, a misassembly), and those
 //! crossing came from a copy elsewhere.
+//!
+//! An organelle graph's shared side paths (pieces with no k-mer of their
+//! own, which k-mers cannot test) are tested in the same pass. Each walk
+//! from a segment at the graph's depth through such a piece into another
+//! ([`Graph::walks`]) is a site laid out as a stretch's, its middle the
+//! repeat the piece switches across (or the piece's own bases). Its anchors
+//! need only be once in its flanks, not in its middle, and at most
+//! [`WALK_COPIES`] times in the assembled sequences with the low segments
+//! masked ([`Graph::masked`]): the segments either side of a piece are
+//! often repeats. A read crosses a walk only from one flank to the other at
+//! the walk's length, or at its length without the middle, between the last
+//! left anchor before a right one. The reads placed holding it, scaled to
+//! those crossing and to the reads long enough to cross, give the depth of
+//! the molecules holding it, against the organelle's ([`walk_call`]).
 
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
@@ -53,6 +67,7 @@ use std::time::Instant;
 
 use rayon::prelude::*;
 
+use crate::graph::{Assessment, Graph, Walk};
 use crate::reads::{self, On};
 use crate::{Compartments, Error, Event, Match, Result};
 
@@ -77,6 +92,12 @@ pub const ELSEWHERE: f64 = 0.5;
 /// A read is placed as the nearer of the two within [`SLACK`] bases and
 /// this share of its length (read errors, variants).
 pub const TOLERANCE: f64 = 0.025;
+/// A walk's anchor k-mer may be in its compartment's assembled sequences
+/// (the low segments masked) at most this many times: repeats, and the
+/// overlaps an assembler's contigs may write twice, are anchors too, since
+/// a read crosses a walk only from one flank to the other at the walk's
+/// length; past this, a simple repeat a read holds anywhere.
+pub const WALK_COPIES: u32 = 8;
 /// Bases of [`TOLERANCE`]'s allowance whatever the length: the bases an
 /// insertion deleted or duplicated at its site, which the site without the
 /// insert has as it was (up to about 20).
@@ -223,6 +244,8 @@ impl Span {
 pub struct Spans {
     /// One per tested stretch, in event order.
     pub spans: Vec<Span>,
+    /// One per walk through a graph's side paths, by graph and piece.
+    pub walks: Vec<WalkSpan>,
     /// The nucleus's copies of each place, the haplotypes counted.
     pub ploidy: u32,
     /// Reads read.
@@ -231,6 +254,151 @@ pub struct Spans {
     pub bases: u64,
     /// Seconds taken.
     pub seconds: f64,
+}
+
+/// What the reads across a walk through a side path say: how deep the
+/// molecules holding it are read, judged as [`crate::graph::verdict`] judges
+/// a piece's own k-mers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
+pub enum WalkCall {
+    /// At half the organelle's depth or more: as common as its main forms.
+    Organelle,
+    /// Above 1.5 times the nucleus's depth, below half the organelle's: a
+    /// minor form of the organelle (a recombinant across a short repeat,
+    /// heteroplasmy).
+    MinorOrganelle,
+    /// At the nucleus's depth or less: a nuclear copy holding the piece, or
+    /// an organelle form as rare as one.
+    NuclearDepth,
+    /// Under half of one nuclear haplotype's depth.
+    Low,
+    /// No placed read holds it where one nuclear haplotype's depth would
+    /// give [`MIN_READS`] crossing: no molecule has it, the graph made it.
+    Absent,
+    /// Most placed reads hold neither the walk nor its middle cut out.
+    Unclear,
+    /// No read holds it, but too few would cross at one nuclear haplotype's
+    /// depth to say it is absent.
+    TooFew,
+    /// Even at the organelle's depth, fewer than [`MIN_READS`] would cross.
+    TooLong,
+    /// Under [`MIN_ANCHORS`] anchors on a side.
+    NoAnchors,
+}
+
+impl WalkCall {
+    /// The name in `sidespans.tsv`.
+    pub fn name(self) -> &'static str {
+        match self {
+            WalkCall::Organelle => "organelle",
+            WalkCall::MinorOrganelle => "minor_organelle",
+            WalkCall::NuclearDepth => "nuclear_depth",
+            WalkCall::Low => "low",
+            WalkCall::Absent => "absent",
+            WalkCall::Unclear => "unclear",
+            WalkCall::TooFew => "too_few",
+            WalkCall::TooLong => "too_long",
+            WalkCall::NoAnchors => "no_anchors",
+        }
+    }
+
+    /// Every call, in table order.
+    pub const ALL: [WalkCall; 9] = [
+        WalkCall::Organelle,
+        WalkCall::MinorOrganelle,
+        WalkCall::NuclearDepth,
+        WalkCall::Low,
+        WalkCall::Absent,
+        WalkCall::Unclear,
+        WalkCall::TooFew,
+        WalkCall::TooLong,
+        WalkCall::NoAnchors,
+    ];
+}
+
+/// One walk through a graph's side path and what the reads across its
+/// middle say.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct WalkSpan {
+    /// The graph (an index into the run's graphs).
+    pub graph: usize,
+    /// The piece (an index into its [`Graph::pieces`]).
+    pub piece: usize,
+    /// The walk's segments, oriented: `u174-,u10+,u61-`.
+    pub walk: String,
+    /// Bases in its middle ([`Walk::middle`]).
+    pub middle: u64,
+    /// Anchors on each side (left, right).
+    pub anchors: [usize; 2],
+    /// Reads expected to cross it were it at the organelle's depth.
+    pub expected: f64,
+    /// Reads found crossing.
+    pub crossing: u64,
+    /// Of those placed, the ones holding the walk.
+    pub with: u32,
+    /// Those holding its middle cut out.
+    pub without: u32,
+    /// Those holding neither.
+    pub other: u32,
+    /// The depth of the molecules holding it: the reads holding it (of those
+    /// crossing, the share placed holding it) over the share of read bases
+    /// in reads long enough to cross it.
+    pub depth: f64,
+    /// The organelle's depth (the median read count of its graph-depth
+    /// segments' k-mers).
+    pub organelle: f64,
+    /// The nucleus's, over all its copies.
+    pub nuclear: f64,
+    /// What the reads say.
+    pub call: WalkCall,
+}
+
+impl WalkSpan {
+    /// Reads placed.
+    pub fn placed(&self) -> u32 {
+        self.with + self.without + self.other
+    }
+}
+
+/// What the reads across a walk say (see [`WalkCall`]), and the depth of the
+/// molecules holding it: `middle` its bases, `anchors` on each side,
+/// `crossing` the reads found crossing and `with`, `without` and `other`
+/// those placed; `reach` the share of read bases in reads long enough to
+/// cross it; `organelle` the organelle's depth and `nuclear` the nucleus's
+/// over its `ploidy` copies.
+#[allow(clippy::too_many_arguments)]
+pub fn walk_call(middle: u64, anchors: [usize; 2], crossing: u64, with: u32, without: u32, other: u32, reach: f64, organelle: f64, nuclear: f64, ploidy: u32) -> (WalkCall, f64) {
+    if middle > MAX_INSERT {
+        return (WalkCall::TooLong, 0.0);
+    }
+    if anchors.iter().any(|&a| a < MIN_ANCHORS) {
+        return (WalkCall::NoAnchors, 0.0);
+    }
+    if organelle * reach < MIN_READS as f64 {
+        return (WalkCall::TooLong, 0.0);
+    }
+    let placed = with + without + other;
+    let holding = if placed > 0 { with as f64 * crossing as f64 / placed as f64 } else { 0.0 };
+    let depth = holding / reach;
+    let haplotype = nuclear / ploidy.max(1) as f64;
+    if with == 0 {
+        return (if haplotype * reach >= MIN_READS as f64 { WalkCall::Absent } else { WalkCall::TooFew }, 0.0);
+    }
+    if 2 * other > placed {
+        return (WalkCall::Unclear, depth);
+    }
+    let call = if depth < 0.5 * haplotype {
+        WalkCall::Low
+    } else if depth <= 1.5 * nuclear {
+        WalkCall::NuclearDepth
+    } else if depth >= 0.5 * organelle {
+        WalkCall::Organelle
+    } else {
+        WalkCall::MinorOrganelle
+    };
+    (call, depth)
 }
 
 /// What the reads across a stretch say (see [`SpanCall`]): `crossing` the
@@ -400,6 +568,14 @@ struct Site {
     /// events can share one (a repeat's copies, each matched to an insert),
     /// which is tested once and its verdict copied.
     first: usize,
+    /// A graph walk's: its anchors need only be once in its flanks, not in
+    /// its middle, and at most [`WALK_COPIES`] times in its compartment, as
+    /// its flanks are read from the graph's segments: the segments either
+    /// side of a piece are often repeats, and the assembled sequences may
+    /// hold their ends twice (an overlap written out twice) or not at all.
+    /// A read crosses one only from one flank to the other at the walk's
+    /// length, or at its length without the middle.
+    own: bool,
 }
 
 /// A site, and the bases to fetch for it (none for a stretch not looked at).
@@ -439,7 +615,7 @@ fn sites(comps: &Compartments, matches: &[Match], events: &[Event]) -> Vec<Site>
                     call: SpanCall::NoAnchors,
                     haplotypes: None,
                 };
-                let site = Site { span, nuclear: comps.list[s.comp].is_nuclear(), bases: Vec::new(), len: len as usize, first: 0 };
+                let site = Site { span, nuclear: comps.list[s.comp].is_nuclear(), bases: Vec::new(), len: len as usize, first: 0, own: false };
                 out.push((site, look.then_some((lp - a, rp + a))));
             }
             out
@@ -559,23 +735,49 @@ impl Pass<'_> {
                 }
             }
         }
+        let (n, k) = (seq.len(), self.k);
+        if self.sites[g[0].site as usize].own {
+            // a walk's flanks can each be in a read twice, where the
+            // molecule is a circle shorter than the read (two copies of a
+            // repeat close together, a piece joining one's end to the
+            // other's start): the read crosses between the last left anchor
+            // before a right one and that right one
+            let at = |h: &Hit| if way { h.pos as usize } else { n - k - h.pos as usize };
+            let mut v: Vec<Hit> = g.iter().filter(|h| h.same == way).copied().collect();
+            v.sort_unstable_by_key(|h| (at(h), h.right, h.off));
+            match v.windows(2).find(|w| !w[0].right && w[1].right) {
+                Some(w) => (left, right) = (Some(w[0]), Some(w[1])),
+                None => return,
+            }
+        }
         let (Some(l), Some(r)) = (left, right) else { return };
         if nl < MIN_ANCHORS || nr < MIN_ANCHORS {
             return;
         }
-        let (n, k) = (seq.len(), self.k);
         // the anchors' places in the read as it runs along the assembly
         let (pl, pr) = if way { (l.pos as usize, r.pos as usize) } else { (n - k - l.pos as usize, n - k - r.pos as usize) };
         if pr <= pl {
             return;
         }
+        let site = l.site as usize;
+        // a walk's flanks can lie in one molecule far apart (two places a
+        // read's length apart): a read whose bases between its anchors are
+        // as long as neither the walk's nor those with its middle cut out
+        // holds another arrangement, and does not cross it
+        let s = &self.sites[site];
+        let (ours, theirs) = (r.off as usize + k - l.off as usize, pr + k - pl);
+        if s.own {
+            let most = SLACK as usize + (TOLERANCE * ours as f64) as usize;
+            if theirs.abs_diff(ours) > most && theirs.abs_diff(ours - s.len) > most {
+                return;
+            }
+        }
         // a read shorter here than the assembly must reach as far past its
         // anchors as one with the insert would have to
-        let short = (r.off as usize + k - l.off as usize).saturating_sub(pr + k - pl);
+        let short = ours.saturating_sub(theirs);
         if pl < short / 2 || n - (pr + k) < short - short / 2 {
             return;
         }
-        let site = l.site as usize;
         self.crossing[site].fetch_add(1, Ordering::Relaxed);
         let h = name_hash(name);
         if h >= self.bar[site].load(Ordering::Relaxed) {
@@ -649,28 +851,49 @@ fn crossing_share(hist: &[(u64, u64)], s: u64) -> f64 {
     over / total as f64
 }
 
-/// Tests every tested stretch of `events` with the reads that cross it
-/// whole (see the module notes). `ev` is the k-mer evidence of the same
-/// run, for the depths and the ploidy.
-pub fn gather(comps: &Compartments, matches: &[Match], events: &[Event], ev: &reads::Evidence, threads: usize) -> Result<Spans> {
-    let t0 = Instant::now();
-    let paths: Vec<PathBuf> = ev.reads.span.clone();
-    if paths.is_empty() {
-        return Err(Error::Invalid("reads across whole sites need read files (FASTA or FASTQ)".into()));
-    }
-    let threads = if threads == 0 { mmft::default_threads() } else { threads };
-    let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().map_err(|e| Error::Invalid(format!("threads: {e}")))?;
-    let k = ev.k;
-    let mut sites = pool.install(|| sites(comps, matches, events));
+/// What one pass over the reads found at each site.
+struct Passed {
+    /// Reads found crossing each site.
+    crossing: Vec<u64>,
+    /// Those placed (name hash, placement), at most [`MAX_READS`] a site.
+    kept: Vec<Vec<(u64, u8)>>,
+    /// The reads' lengths, (count, bases) in bins of [`BIN`].
+    hist: Vec<(u64, u64)>,
+    reads: u64,
+    bases: u64,
+}
 
-    // the anchors' kind of k-mer in each site's flanks, kept where single-copy in the assembly
+/// The sequences a graph's walks' anchors are judged by: its compartment,
+/// and its assembled sequences with the low segments masked
+/// ([`Graph::masked`]), each circular or not.
+type Masked = (usize, mmat::Genome, Vec<bool>);
+
+/// Picks each site's anchors (its `span.anchors` and `span.elsewhere`) and
+/// reads `paths` once, finding the reads that cross each site. A stretch's
+/// anchors are judged by their copies in `genomes` (the compartments, in
+/// order, each read at `depth`); a walk's must be once in its own flanks,
+/// not in its middle, and at most [`WALK_COPIES`] times in its compartment's
+/// `masked` sequences ([`Site::own`]).
+#[allow(clippy::too_many_arguments)]
+fn pass(
+    pool: &rayon::ThreadPool,
+    sites: &mut [Site],
+    genomes: &[(&mmat::Genome, &[bool])],
+    depth: &[f64],
+    masked: &[Masked],
+    k: usize,
+    paths: &[PathBuf],
+    threads: usize,
+) -> Result<Passed> {
+    // the anchors' kind of k-mer in each site's flanks, and in a walk's middle (which rules them out)
     let a = ANCHOR as usize;
-    let mut cand: Vec<(u128, Anchor)> = pool.install(|| {
+    type PerSite = (Vec<Vec<(u128, Anchor)>>, Vec<Vec<(u128, u32)>>);
+    let (cand, middle): PerSite = pool.install(|| {
         sites
             .par_iter()
             .enumerate()
-            .flat_map_iter(|(i, s)| {
-                let mut v = Vec::new();
+            .map(|(i, s)| {
+                let (mut v, mut m) = (Vec::new(), Vec::new());
                 if !s.bases.is_empty() {
                     let gap = GAP as usize;
                     let left = 0..=a - gap - k;
@@ -682,31 +905,57 @@ pub fn gather(comps: &Compartments, matches: &[Match], events: &[Event], ev: &re
                             }
                         }
                     }
+                    if s.own {
+                        for off in (a + 1).saturating_sub(k)..a + s.len {
+                            if let Some((x, _)) = kmer_at(&s.bases, off, k).filter(|x| sampled(x.0)) {
+                                m.push((x, i as u32));
+                            }
+                        }
+                    }
                 }
-                v.into_iter()
+                (v, m)
             })
-            .collect()
+            .unzip()
     });
-    pool.install(|| cand.par_sort_unstable_by_key(|x| x.0));
-    let mut keys: Vec<u128> = cand.iter().map(|x| x.0).collect();
+    let mut cand: Vec<(u128, Anchor)> = cand.into_iter().flatten().collect();
+    let mut middle: Vec<(u128, u32)> = middle.into_iter().flatten().collect();
+    middle.sort_unstable();
+    pool.install(|| cand.par_sort_unstable_by_key(|x| (x.0, x.1.site)));
+    // the stretches' anchor k-mers' copies in the assembly
+    let mut keys: Vec<u128> = cand.iter().filter(|x| !sites[x.1.site as usize].own).map(|x| x.0).collect();
     keys.dedup();
-    let genomes: Vec<(&mmat::Genome, &[bool])> = comps.list.iter().map(|c| (&c.genome, &c.circular[..])).collect();
     let nc = genomes.len();
-    let copies = reads::genome_counts(&genomes, &keys, k, threads)?;
-    // each compartment's depth: the nucleus's over all its copies, an organelle's
-    let depth: Vec<f64> = comps.list.iter().enumerate().map(|(c, x)| if x.is_nuclear() { ev.depth.all } else { ev.organelle_depth[c].unwrap_or(0.0) }).collect();
-    // an anchor's reads from elsewhere, if it is one
+    let copies = if keys.is_empty() { Vec::new() } else { reads::genome_counts(genomes, &keys, k, threads)? };
+    // a stretch's anchor's reads from elsewhere, if it is one
     let anchor = |x: u128, c: usize| -> Option<f64> {
         let i = keys.binary_search(&x).ok()?;
         let n = &copies[i * nc..(i + 1) * nc];
         let elsewhere: f64 = n.iter().enumerate().filter(|&(d, _)| d != c).map(|(d, &m)| m as f64 * depth[d]).sum();
         (n[c] == 1 && elsewhere <= ELSEWHERE * depth[c]).then_some(elsewhere)
     };
+    // the walks' anchor k-mers' copies in their compartments' masked sequences
+    let mut own: Vec<(usize, Vec<u128>, Vec<u32>)> = Vec::new();
+    for (c, genome, circular) in masked {
+        let mut keys: Vec<u128> = cand.iter().filter(|x| sites[x.1.site as usize].own && sites[x.1.site as usize].span.comp == *c).map(|x| x.0).collect();
+        keys.dedup();
+        let n = if keys.is_empty() { Vec::new() } else { reads::genome_counts(&[(genome, &circular[..])], &keys, k, threads)? };
+        own.push((*c, keys, n));
+    }
+    let few = |x: u128, c: usize| -> bool {
+        own.iter().find(|o| o.0 == c).is_some_and(|(_, keys, n)| keys.binary_search(&x).is_ok_and(|i| n[i] <= WALK_COPIES))
+    };
     let mut from = vec![0.0f64; sites.len()];
-    cand.retain(|x| {
-        let site = x.1.site as usize;
-        anchor(x.0, sites[site].span.comp).map(|e| from[site] += e).is_some()
-    });
+    let mut keep = vec![false; cand.len()];
+    for (i, (x, an)) in cand.iter().enumerate() {
+        let site = an.site as usize;
+        keep[i] = if sites[site].own {
+            let twice = |j: usize| cand.get(j).is_some_and(|y| y.0 == *x && y.1.site == an.site);
+            !twice(i + 1) && (i == 0 || !twice(i - 1)) && middle.binary_search(&(*x, an.site)).is_err() && few(*x, sites[site].span.comp)
+        } else {
+            anchor(*x, sites[site].span.comp).map(|e| from[site] += e).is_some()
+        };
+    }
+    let mut cand: Vec<(u128, Anchor)> = cand.into_iter().zip(keep).filter(|x| x.1).map(|x| x.0).collect();
     for (_, an) in &cand {
         sites[an.site as usize].span.anchors[an.right as usize] += 1;
     }
@@ -725,7 +974,7 @@ pub fn gather(comps: &Compartments, matches: &[Match], events: &[Event], ev: &re
         i = j;
     }
     let pass = Pass {
-        sites: &sites,
+        sites,
         k,
         table,
         anchors: cand.into_iter().map(|x| x.1).collect(),
@@ -740,7 +989,7 @@ pub fn gather(comps: &Compartments, matches: &[Match], events: &[Event], ev: &re
     std::thread::scope(|scope| -> Result<()> {
         let (tx, rx) = std::sync::mpsc::sync_channel::<Result<Vec<(Vec<u8>, Vec<u8>)>>>(2);
         scope.spawn(move || {
-            for path in &paths {
+            for path in paths {
                 let input = |e: anyhow::Error| Error::Input { path: path.clone(), source: e.context("reads across whole sites read FASTA or FASTQ") };
                 let mut r = match mmft::open_with_threads(path, threads) {
                     Ok(r) => r,
@@ -790,22 +1039,160 @@ pub fn gather(comps: &Compartments, matches: &[Match], events: &[Event], ev: &re
         }
         Ok(())
     })?;
+    let crossing: Vec<u64> = pass.crossing.iter().map(|x| x.load(Ordering::Relaxed)).collect();
+    let kept: Vec<Vec<(u64, u8)>> = pass.kept.into_iter().map(|m| m.into_inner().expect("a site's reads")).collect();
+    Ok(Passed { crossing, kept, hist, reads: n_reads, bases: n_bases })
+}
+
+/// The pool of `threads` threads (0: mmft's default), and the read files.
+fn setup(r: &reads::Reads, threads: usize) -> Result<(rayon::ThreadPool, Vec<PathBuf>, usize)> {
+    let paths: Vec<PathBuf> = r.span.clone();
+    if paths.is_empty() {
+        return Err(Error::Invalid("reads across whole sites need read files (FASTA or FASTQ)".into()));
+    }
+    let threads = if threads == 0 { mmft::default_threads() } else { threads };
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().map_err(|e| Error::Invalid(format!("threads: {e}")))?;
+    Ok((pool, paths, threads))
+}
+
+/// The sites of a graph's walks ([`crate::graph::Graph::walks`]), numbered
+/// from `first`, and the walks: those of the pieces with no k-mer of their
+/// own (`assessed` [`Assessment`]'s `shared`), which k-mers cannot test. A
+/// piece with k-mers of its own is often a near copy of a graph's-depth
+/// segment between the same two (an allele, a nuclear copy): reads of that
+/// segment would cross its walk too, within the allowance a read is placed
+/// by, so its own k-mers' count tests it instead ([`Graph::assess`]).
+fn walk_sites(g: &Graph, assessed: &Assessment, first: usize) -> (Vec<Site>, Vec<Walk>) {
+    let a = ANCHOR as usize;
+    let walks: Vec<Walk> = g.walks(a).into_iter().filter(|w| assessed.pieces.get(w.piece).is_some_and(|p| p.kmers == 0)).collect();
+    let sites = walks
+        .iter()
+        .enumerate()
+        .map(|(i, w)| {
+            let (m0, m1) = w.middle;
+            let len = m1 - m0;
+            // laid out as a stretch's: ANCHOR bases of flank either side, N where the walk has none
+            let mut bases = vec![4u8; a - m0];
+            bases.extend(w.bases.iter().map(|&b| reads::code(b)));
+            bases.resize(2 * a + len, 4);
+            let span = Span {
+                event: usize::MAX,
+                on: On::Host,
+                comp: g.comp,
+                seq: 0,
+                start: 0,
+                end: 0,
+                length: len as u64,
+                anchors: [0, 0],
+                expected: 0.0,
+                crossing: 0,
+                with: 0,
+                without: 0,
+                other: 0,
+                depth: 0.0,
+                elsewhere: 0.0,
+                call: SpanCall::NoAnchors,
+                haplotypes: None,
+            };
+            let look = len as u64 <= MAX_INSERT;
+            Site { span, nuclear: false, bases: if look { bases } else { Vec::new() }, len, first: first + i, own: true }
+        })
+        .collect();
+    (sites, walks)
+}
+
+/// The walks' results from their sites after the pass: `graph` the index of
+/// their graph, `a` its assessment (the organelle's depth), `depth` the
+/// nucleus's;
+/// `range` their sites' indices in the pass.
+#[allow(clippy::too_many_arguments)]
+fn walk_results(graph: usize, walks: Vec<Walk>, sites: Vec<Site>, passed: &Passed, range: std::ops::Range<usize>, k: usize, a: &Assessment, depth: &reads::Depth) -> Vec<WalkSpan> {
+    let hist = &passed.hist;
+    walks
+        .into_iter()
+        .zip(sites)
+        .zip(passed.crossing[range.clone()].iter().zip(&passed.kept[range]))
+        .map(|((w, s), (&crossing, kept))| {
+            let count = |x: u8| kept.iter().filter(|r| r.1 == x).count() as u32;
+            let (with, without, other) = (count(WITH), count(WITHOUT), count(OTHER));
+            let reach = crossing_share(hist, s.span.length + 2 * (GAP + EVERY + k as u64));
+            let (call, d) = walk_call(s.span.length, s.span.anchors, crossing, with, without, other, reach, a.organelle, depth.all, depth.ploidy);
+            WalkSpan {
+                graph,
+                piece: w.piece,
+                walk: w.label,
+                middle: s.span.length,
+                anchors: s.span.anchors,
+                expected: a.organelle * reach,
+                crossing,
+                with,
+                without,
+                other,
+                depth: d,
+                organelle: a.organelle,
+                nuclear: depth.all,
+                call,
+            }
+        })
+        .collect()
+}
+
+/// Tests every tested stretch of `events` with the reads that cross it
+/// whole (see the module notes), and each walk through the side paths of
+/// `graphs` (with their `sidepaths`' organelle depths). `ev` is the k-mer
+/// evidence of the same run, for the depths and the ploidy.
+pub fn gather(
+    comps: &Compartments,
+    matches: &[Match],
+    events: &[Event],
+    ev: &reads::Evidence,
+    graphs: &[Graph],
+    sidepaths: &[Option<Assessment>],
+    threads: usize,
+) -> Result<Spans> {
+    let t0 = Instant::now();
+    let (pool, paths, threads) = setup(&ev.reads, threads)?;
+    let k = ev.k;
+    let mut sites = pool.install(|| sites(comps, matches, events));
+    let n_stretches = sites.len();
+    let mut walks = Vec::new();
+    let mut masked: Vec<Masked> = Vec::new();
+    for (gi, g) in graphs.iter().enumerate() {
+        if let Some(Some(assessed)) = sidepaths.get(gi) {
+            let (s, w) = walk_sites(g, assessed, sites.len());
+            walks.push((gi, w, sites.len()..sites.len() + s.len()));
+            sites.extend(s);
+            if !masked.iter().any(|m| m.0 == g.comp) {
+                masked.push((g.comp, g.masked(&comps.list[g.comp].genome), comps.list[g.comp].circular.clone()));
+            }
+        }
+    }
+    let genomes: Vec<(&mmat::Genome, &[bool])> = comps.list.iter().map(|c| (&c.genome, &c.circular[..])).collect();
+    // each compartment's depth: the nucleus's over all its copies, an organelle's
+    let depth: Vec<f64> = comps.list.iter().enumerate().map(|(c, x)| if x.is_nuclear() { ev.depth.all } else { ev.organelle_depth[c].unwrap_or(0.0) }).collect();
+    let passed = pass(&pool, &mut sites, &genomes, &depth, &masked, k, &paths, threads)?;
 
     // the calls
     let ploidy = ev.depth.ploidy;
-    let crossing: Vec<u64> = pass.crossing.iter().map(|x| x.load(Ordering::Relaxed)).collect();
-    let kept: Vec<Vec<(u64, u8)>> = pass.kept.into_iter().map(|m| m.into_inner().expect("a site's reads")).collect();
+    let mut walk_spans = Vec::new();
+    let walk_part = sites.split_off(n_stretches);
+    let mut walk_part = walk_part.into_iter();
+    for (gi, w, range) in walks {
+        let s: Vec<Site> = walk_part.by_ref().take(range.len()).collect();
+        let a = sidepaths[gi].as_ref().expect("an assessed graph");
+        walk_spans.extend(walk_results(gi, w, s, &passed, range, k, a, &ev.depth));
+    }
     let first: Vec<usize> = sites.iter().map(|s| s.first).collect();
     let mut spans: Vec<Span> = sites
         .into_iter()
-        .zip(crossing.into_iter().zip(kept))
+        .zip(passed.crossing.into_iter().zip(passed.kept))
         .map(|(s, (crossing, kept))| {
             let mut sp = s.span;
             let count = |x: u8| kept.iter().filter(|r| r.1 == x).count() as u32;
             (sp.with, sp.without, sp.other) = (count(WITH), count(WITHOUT), count(OTHER));
             sp.crossing = crossing;
             sp.depth = if s.nuclear { ev.depth.all } else { ev.organelle_depth[sp.comp].unwrap_or(0.0) };
-            sp.expected = sp.depth * crossing_share(&hist, sp.length + 2 * (GAP + EVERY + k as u64));
+            sp.expected = sp.depth * crossing_share(&passed.hist, sp.length + 2 * (GAP + EVERY + k as u64));
             let full = if sp.depth > 0.0 { sp.depth / (sp.depth + sp.elsewhere) } else { 1.0 };
             (sp.call, sp.haplotypes) = call(s.nuclear, sp.length, sp.anchors, sp.crossing, sp.with, sp.without, sp.other, sp.expected, full, ploidy);
             sp
@@ -818,7 +1205,24 @@ pub fn gather(comps: &Compartments, matches: &[Match], events: &[Event], ev: &re
             spans[i] = Span { event, on, ..spans[f].clone() };
         }
     }
-    Ok(Spans { spans, ploidy, reads: n_reads, bases: n_bases, seconds: t0.elapsed().as_secs_f64() })
+    Ok(Spans { spans, walks: walk_spans, ploidy, reads: passed.reads, bases: passed.bases, seconds: t0.elapsed().as_secs_f64() })
+}
+
+/// Tests each walk through the side paths of one graph `g` (`mmom graph`)
+/// with the reads `r.span` that cross its middle whole: `assembled` is the
+/// compartment's assembled sequences (each circular or not), `a` the graph's
+/// assessment, for the organelle's depth, and `depth` the nucleus's, both
+/// from k-mers of length `k`.
+#[allow(clippy::too_many_arguments)]
+pub fn gather_walks(g: &Graph, assembled: (&mmat::Genome, &[bool]), a: &Assessment, depth: &reads::Depth, r: &reads::Reads, k: usize, threads: usize) -> Result<Spans> {
+    let t0 = Instant::now();
+    let (pool, paths, threads) = setup(r, threads)?;
+    let (mut sites, walks) = walk_sites(g, a, 0);
+    let masked = [(g.comp, g.masked(assembled.0), assembled.1.to_vec())];
+    let passed = pass(&pool, &mut sites, &[], &[], &masked, k, &paths, threads)?;
+    let n = sites.len();
+    let walks = walk_results(0, walks, sites, &passed, 0..n, k, a, depth);
+    Ok(Spans { spans: Vec::new(), walks, ploidy: depth.ploidy, reads: passed.reads, bases: passed.bases, seconds: t0.elapsed().as_secs_f64() })
 }
 
 #[cfg(test)]
@@ -850,6 +1254,30 @@ mod tests {
         fn below(&mut self, n: u64) -> u64 {
             self.next() % n
         }
+    }
+
+    #[test]
+    fn walk_calls_follow_the_depth_of_the_reads_holding_them() {
+        use WalkCall::*;
+        // organelle 2000, nucleus 40 over 2 copies; half the read bases reach across
+        let c = |crossing: u64, with: u32, without: u32, other: u32| walk_call(300, [10, 10], crossing, with, without, other, 0.5, 2000.0, 40.0, 2);
+        // 100 reads holding it of 100 crossing: depth 200, a minor form
+        assert_eq!(c(100, 100, 0, 0), (MinorOrganelle, 200.0));
+        // 900 crossing, 200 placed, all holding it: depth 1800
+        assert_eq!(c(900, 200, 0, 0), (Organelle, 1800.0));
+        assert_eq!(c(20, 20, 0, 0), (NuclearDepth, 40.0));
+        assert_eq!(c(4, 4, 0, 0), (Low, 8.0));
+        // none holding it, where one haplotype's depth would bring 10 crossing
+        assert_eq!(c(30, 0, 0, 30).0, Absent);
+        assert_eq!(c(0, 0, 0, 0).0, Absent);
+        // most hold neither
+        assert_eq!(c(30, 5, 0, 25).0, Unclear);
+        // a haplotype's depth would bring under 5 across: absent can't be told from low
+        assert_eq!(walk_call(300, [10, 10], 0, 0, 0, 0, 0.1, 2000.0, 40.0, 2).0, TooFew);
+        // the organelle's depth would bring under 5 across
+        assert_eq!(walk_call(300, [10, 10], 0, 0, 0, 0, 0.001, 2000.0, 40.0, 2).0, TooLong);
+        assert_eq!(walk_call(MAX_INSERT + 1, [10, 10], 9, 9, 0, 0, 0.5, 2000.0, 40.0, 2).0, TooLong);
+        assert_eq!(walk_call(300, [10, 1], 90, 90, 0, 0, 0.5, 2000.0, 40.0, 2).0, NoAnchors);
     }
 
     #[test]

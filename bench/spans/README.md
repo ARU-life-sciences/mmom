@@ -124,38 +124,127 @@ identical in the runs without this (76,436 in carrot).
 ### On the pilot genomes (2026-12-13)
 
 `results/pilot.tsv` and `results/pilot_kmer_vs_span.tsv`: `mmom reads --span` on each pilot
-genome's step-1 scan with its own HiFi reads, one core each. Nineteen of the twenty are in;
-Ranunculus (8.6 Gb, tetraploid) is still running. Each distinct stretch is counted once.
+genome's step-1 scan with its own HiFi reads, one core each, all twenty genomes. Each distinct
+stretch is counted once.
 
-Of 70,850 nuclear stretches, spans give a call on haplotypes for 52,797 (75%): 47,024 on all
-haplotypes, 3,020 on some, 2,744 unclear, 4 low and 5 absent. The rest are 17,503 with no
-anchors, 341 too long, 169 with too few reads and 40 unsupported. The share called runs from a
+Of 79,719 nuclear stretches, spans give a call on haplotypes for 60,370 (76%): 53,455 on all
+haplotypes, 3,581 on some, 3,318 unclear, 11 low and 5 absent. The rest are 18,707 with no
+anchors, 408 too long, 191 with too few reads and 43 unsupported. The share called runs from a
 third (Malva 0.33, Cardamine 0.36) to 0.95 (Solanum); the low ones are the genomes whose
-transfers sit in repeats (Malva 1,566 of 2,379 without anchors). Of 48,548 organelle
-stretches, 43,991 (91%) are `all_copies`, 5 `some_copies`, 35 unsupported and 4,517 without
-anchors. Reads hold nearly every insert as assembled (9 low or absent of 52,797 called), though
+transfers sit in repeats (Malva 1,566 of 2,379 without anchors). Of 57,610 organelle
+stretches, 52,130 (90%) are `all_copies`, 5 `some_copies`, 35 unsupported and 5,440 without
+anchors. Reads hold nearly every insert as assembled (16 low or absent of 60,370 called), though
 these are the reads the assemblies were built from.
 
 Against the k-mers' call at the stretch's two junctions (pooled):
 
 | K-mer call | Stretches | Called by spans | Span calls |
 |---|---|---|---|
-| all_haplotypes | 20,042 | 19,743 | 19,478 all, 126 some, 139 unclear, 171 no anchors |
-| mixed (the two ends disagree) | 19,577 | 18,594 | 15,785 all, 1,467 some, 1,338 unclear, 771 no anchors |
-| repeated | 19,879 | 4,434 | 4,371 all, 15,329 no anchors |
-| some_region | 5,282 | 5,275 | 3,511 all, 890 some, 874 unclear |
-| excess_copies | 2,642 | 1,673 | 1,609 all, 951 no anchors |
-| some_insert | 2,259 | 2,116 | 1,464 all, 406 some, 243 unclear |
+| mixed (the two ends disagree) | 23,152 | 22,031 | 18,656 all, 1,741 some, 1,629 unclear, 867 no anchors |
+| all_haplotypes | 21,792 | 21,458 | 21,045 all, 193 some, 220 unclear, 186 no anchors |
+| repeated | 21,541 | 5,127 | 5,018 all, 16,292 no anchors |
+| some_region | 5,929 | 5,918 | 3,993 all, 960 some, 965 unclear |
+| some_insert | 3,061 | 2,853 | 2,017 all, 514 some, 314 unclear |
+| excess_copies | 2,908 | 1,865 | 1,790 all, 1,022 no anchors |
 
 Spans settle most of what the k-mers leave open: 95% of the stretches whose ends disagree, and
-4,434 of the repeated ones, whose flanks have single-copy k-mers a kilobase out though the
+5,127 of the repeated ones, whose flanks have single-copy k-mers a kilobase out though the
 junction itself is repeated. Where the k-mers call all haplotypes, spans agree for 97%. They
-disagree most where the k-mers see the insert on only some haplotypes: spans call 4,975 of those
-7,541 stretches on all. In the simulations spans never confused all with some in 211 transfers,
+disagree most where the k-mers see the insert on only some haplotypes: spans call 6,010 of those
+8,990 stretches on all. In the simulations spans never confused all with some in 211 transfers,
 while the k-mers called 6 of the tetraploid's 56 inserts on all haplotypes `some_haplotypes`;
 real haplotypes may differ in ways the simulation does not plant.
 
-The span step took 306 s (Arabidopsis, 14 Gb of reads) to 8,254 s (Deschampsia, 369 Gb) on one
-core, 29–89 Mb of reads a second. The `maxrss_gb` column (`/usr/bin/time`) counts the pages of
+The span step took 306 s (Arabidopsis, 14 Gb of reads) to 15,470 s (Ranunculus, 355 Gb) on one
+core, 23–89 Mb of reads a second. The `maxrss_gb` column (`/usr/bin/time`) counts the pages of
 the gzipped read files that mmft maps, up to 17 GB; LSF's measure stayed under the 4 GB asked
-(Deschampsia 1.7 GB).
+(Ranunculus 3 GB, Deschampsia 1.7 GB). Ranunculus's job ended in an error after mmom had written
+its tables: its script was replaced on the NFS disk while it ran (a stale file handle). Jobs now
+run a copy of the script.
+
+## Step 4: graph side pieces, against a truth and on the flagged graphs
+
+`mmom graph --span` (or `scan`/`reads` with `--graph` and `--span`) tests each walk through a
+shared side piece, one with no k-mer of its own: from a segment at the graph's depth, through the
+piece, into another. It does this in the same pass over the reads as the stretches. Its middle is
+the repeat the piece switches across, where the two segments' overlaps meet on the walk (oatk's
+graphs), or else the piece's own bases (the simulator's).
+
+| Script | What it does |
+|---|---|
+| `walks.sh BIN OUTDIR [SEED] [N] [THREADS]` | plants N pairs of recombining repeats in Arabidopsis's mitochondrion (`mmom simulate --recombining`, a fifth of their recombinant forms in no read), runs `mmom graph --span` on the simulated graph, and scans with the graph with `--span` and without |
+| `walks.py WALKS_DIR RESULTS` | `results/walks_truth.tsv`: each walk against its planted repeat; prints the summary and compares the two scans table by table |
+| `graphs.sh MANIFEST INDEX BIN OUTDIR [THREADS]` | `mmom graph --span` on one of bench/chains' 18 graphs, as `bench/chains/run.sh` runs it, with the species' HiFi FASTA |
+| `graphs.py GRAPHS_DIR RESULTS` | `results/graphs.tsv` (per graph) and `results/graphs_pieces.tsv` (per piece with a walk or shared) |
+
+Run as (copy the scripts to scratch first: a job's script replaced on the NFS disk while it runs
+ends the job with a stale file handle):
+
+```
+bq -q yesterday -n 4 -m 16G -t 2h -J spans_walks -- $SCRATCH/walks.sh BIN OUT 5 20 4
+bq -a 1-18%7 -n 1 -m 4G -t 12h -J spans_graphs -- $SCRATCH/graphs.sh $PWD/../chains/manifest.tsv array BIN GRAPHS 1
+python3 walks.py OUT results; python3 graphs.py GRAPHS results
+```
+
+### Against a truth (2026-12-13)
+
+`results/walks_truth.tsv`: 20 pairs of repeats of 125–1,063 bp, their recombinant forms read at
+2.5–12% of the molecules across them (repeats.tsv's `read_share`: share / (1 + share), as the
+assembled form is read there too), four pairs in no read; reads of 10–20 kb at a nuclear depth of
+30 over two haplotypes, the mitochondrion at 1,609. All 40 walks are right. The 36 read walks
+give shares 8% under to 11% over the planted one (mean 4.3% off), with no read placed as neither
+form, and the 8 walks of the 4 unread pairs are `absent`. A form at 2.5% of the molecules is
+called `nuclear_depth`: its depth (38) is within 1.5 times the nucleus's (30), and so would a
+nuclear copy's be. A scan with the graph and `--span` leaves every other table byte-identical to
+one without (state.tsv aside, which records the arguments). The graph step took 42 s on 4 cores.
+
+Getting there took three fixes, each now a test (`tests/walks.rs`, `src/graph.rs`):
+- **Reads holding another arrangement.** Two flanks a read's length apart on the molecule are
+  crossed by reads of the assembled form too. A read now crosses a walk only if its anchors lie as
+  far apart as on the walk, or as on the walk without its middle, within the placement allowance.
+  That took the `other` reads (up to 158 of 200 placed) to none.
+- **Small circles.** Where the two copies of a repeat lie close together, the recombinant form is
+  a circle shorter than a read, and a read holds each flank twice. The read is paired between the
+  last left anchor before a right one. One walk had been read 30% low.
+- **Repeated flanks.** In real graphs the segments either side of a piece are often repeats. The
+  contigs resolved from oatk's graphs (gfatk resolve) also hold each link's overlap twice. So
+  single-copy anchors were missing from almost every walk: 62 of 64 in Cerastium diffusum, 43 of
+  43 in C. glomeratum. Anchors may now be repeated up to 8 times in the assembled sequence with the
+  low segments masked; the two rules above keep reads from other copies out. Walking on through the
+  repeats to single-copy segments was tried and dropped: a repeat's neighbours in these graphs are
+  often low segments the contig runs through.
+
+Only shared pieces are walked. A piece with k-mers of its own is often a near copy of a segment
+between the same two, an allele or a nuclear copy (Eriophorum latifolium's P1–P8). Reads of that
+segment cross the piece's walk within the 2.5% placement allowance, and put it at 1.3–1.8 times
+the organelle's depth. Its own k-mers test it instead (`sidepaths.tsv`).
+
+### On the 18 flagged graphs (2026-12-13)
+
+`results/graphs.tsv` and `results/graphs_pieces.tsv`: `mmom graph --span` on each of bench/chains'
+graphs with the species' own HiFi reads, one core each. The 300 shared pieces are all there (none
+in Asplenium scolopendrium). 298 have walks: 353 in all. The other two (Gentianella's P13,
+Smyrnium's P20) have no walk from one graph's-depth segment to another. 276 pieces are held by
+reads on at least one walk, and none is `absent` or `low`. By the walk the most reads hold, 186
+are `minor_organelle`, 76 `organelle` and 14 `nuclear_depth`. The other 22 are untested:
+- **No anchors (15 pieces, 19 walks).** Smyrnium 10 walks, Phacelia 7, Gentianella 2. One flank
+  has no k-mer that is once in the walk's flanks, outside its middle and in at most 8 copies.
+  They were not examined one by one.
+- **Unclear (7 pieces).** Gentianella 6, Phacelia 1. Most reads crossing with the walk's span
+  hold neither form: in Gentianella's P9, 196 of 200. Gentianella's mitochondrion is read at
+  29,138 times, so these are likely variant copies of the repeats.
+
+Among the 276 held, the share of the organelle's molecules holding the piece's arrangement has
+quartiles of 4.2%, 10% and 62%. 15 are under 1%, 58 at 1–5%, 127 at 5–50%, 30 at 50–100%, and 46
+at or above the organelle's depth. Those last hold an arrangement that is in the main molecules
+more than once: up to 8.3 times in Selaginella selaginoides's P20, 4.0–4.1 in three of Azolla's.
+So most shared pieces are real minor forms of the mitochondrion, recombinants across short
+repeats at a few percent. A quarter are as common as the assembled forms, and no read refutes any
+that could be tested. oatk's own depth for a piece hardly predicts the reads' share (Spearman
+0.28 over the 276; the graph's ratio has median 0.089 while the reads' share has median 0.10).
+oatk counts a piece's 1001-mers, which few reads of a short junction hold whole.
+
+The runs took 7 minutes (Cerastium diffusum, 19 Gb of reads) to 2.4 hours (Anacamptis
+pyramidalis, 485 Gb): a mean of 30 minutes and 9 hours in all. Three quarters of a run is the pass
+over the reads, at 42–94 Mb a second; the rest is the side paths' k-mers looked up in the table.
+LSF measured at most 0.3 GB.
