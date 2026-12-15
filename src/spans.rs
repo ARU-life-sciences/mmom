@@ -51,7 +51,9 @@
 //! a side holds too few single-copy anchors so within [`ANCHOR`] bases (a repeat beside the
 //! stretch, an organelle's repeats such as the plastid's inverted repeat),
 //! the stretch's anchors are looked for
-//! again within [`FAR`] bases ([`Anchoring`]): on each side, single-copy ones
+//! again within [`FAR`] bases ([`Anchoring`]), on a circle not across its
+//! origin farther than the first look (a sequence marked circular need not be
+//! read across its origin) nor round onto itself: on each side, single-copy ones
 //! where there are enough, reads then having to reach farther (fewer do, and
 //! the expectation follows the anchors), or else ones up to [`MAX_COPIES`]
 //! times in the compartment. A read crosses a site with repeated anchors
@@ -66,7 +68,9 @@
 //! diverged to share a k-mer across the site are crossed and placed all the
 //! same (those placed as neither then count as lacking the stretch), so
 //! wherever a side is repeated, one side single-copy too, the copies are
-//! as many as the reads crossing bring reads for where that is more.
+//! as many as the reads crossing bring reads for where that is more. A site
+//! whose reads mostly hold neither arrangement is absent only where they are
+//! its own (single-copy anchors on both sides, or its copies read together).
 //!
 //! An organelle graph's shared side paths (pieces with no k-mer of their
 //! own, which k-mers cannot test) are tested in the same pass. Each walk
@@ -155,15 +159,19 @@ pub enum SpanCall {
     AllHaplotypes,
     /// In the nucleus, on M of the P haplotypes.
     SomeHaplotypes,
-    /// In the nucleus, between two numbers of haplotypes; or some reads hold
-    /// the insert and most hold neither the assembly's arrangement nor the
-    /// one without the insert.
+    /// In the nucleus, between two numbers of haplotypes; or most reads hold
+    /// neither the assembly's arrangement nor the one without the insert, and
+    /// some hold the insert or a side's anchors are repeated (the reads
+    /// holding neither may be another copy's).
     Unclear,
     /// In the nucleus, held by under half of one haplotype's share of the reads.
     Low,
     /// No placed read holds the insert: no molecule has it as assembled
     /// (those placed hold the site without it, or another arrangement: a
-    /// stretch reaching past the insert into sequence the reads have).
+    /// stretch reaching past the insert into sequence the reads have). Where
+    /// most hold another arrangement, only with single-copy anchors on both
+    /// sides, or the site's copies read together: then the reads are the
+    /// site's own.
     Absent,
     /// In an organelle, held by at least 0.75 of the reads.
     AllCopies,
@@ -474,7 +482,8 @@ pub fn walk_call(middle: u64, anchors: [usize; 2], crossing: u64, with: u32, wit
 }
 
 /// What the reads across a stretch say (see [`SpanCall`]): `spared` its
-/// anchors on each side a read keeps whatever one base differs, `crossing` the
+/// anchors on each side a read keeps whatever one base differs, `repeated`
+/// whether a side's anchors are repeated ([`Anchoring`]), `crossing` the
 /// reads found crossing it, `with`, `without` and `other` those placed;
 /// `expected` the reads expected to cross it with it on every copy; `full`
 /// the share of reads holding it then (under 1 where copies elsewhere bring
@@ -484,7 +493,7 @@ pub fn walk_call(middle: u64, anchors: [usize; 2], crossing: u64, with: u32, wit
 /// the ploidy times all of them, and it is on all the haplotypes when on as
 /// many as the copies holding it as assembled have.
 #[allow(clippy::too_many_arguments)]
-pub fn call(nuclear: bool, length: u64, spared: [usize; 2], crossing: u64, with: u32, without: u32, other: u32, expected: f64, full: f64, ploidy: u32, copies: (u32, u32)) -> (SpanCall, Option<u32>) {
+pub fn call(nuclear: bool, length: u64, spared: [usize; 2], repeated: bool, crossing: u64, with: u32, without: u32, other: u32, expected: f64, full: f64, ploidy: u32, copies: (u32, u32)) -> (SpanCall, Option<u32>) {
     if length > MAX_INSERT {
         return (SpanCall::TooLong, None);
     }
@@ -499,13 +508,17 @@ pub fn call(nuclear: bool, length: u64, spared: [usize; 2], crossing: u64, with:
     if (placed as usize) < MIN_READS {
         return (if expected < MIN_READS as f64 { SpanCall::TooLong } else { SpanCall::TooFew }, None);
     }
-    if with == 0 {
-        return (SpanCall::Absent, None);
-    }
     let (holding, all) = (copies.0.max(1), copies.1.max(copies.0).max(1));
     // reads holding neither, where the site's copies are read together, are
     // those of copies too diverged to place: they lack it as assembled
-    if 2 * other > placed && all == 1 {
+    let neither = 2 * other > placed && all == 1;
+    // none holding the insert: no molecule has it as assembled, but where
+    // most hold neither, only if they are the site's own (with a side's
+    // anchors repeated they may be another copy's, or paired across one)
+    if with == 0 && !(neither && repeated) {
+        return (SpanCall::Absent, None);
+    }
+    if neither {
         return (SpanCall::Unclear, None);
     }
     let share = (with as f64 / placed as f64 / full.clamp(0.5, 1.0)).min(1.0);
@@ -632,6 +645,26 @@ fn kmer_at(bases: &[u8], s: usize, k: usize) -> Option<(u128, bool)> {
         r |= ((3 - c) as u128) << (2 * i);
     }
     Some(if f <= r { (f, true) } else { (r, false) })
+}
+
+/// Whether a site of `len` bases fits a far look ([`FAR`] either side) on a
+/// sequence of `n` bases: on a circle the look must not reach round onto
+/// itself (as the near look within [`ANCHOR`]).
+fn far_fits(circular: bool, n: u64, len: usize) -> bool {
+    !circular || (len as u64 + 2 * FAR) < n
+}
+
+/// A far look's bases from `from` on a circle of `n` bases, made code 4
+/// where they lie across its origin outside `near` (the near look's reach,
+/// which may cross it): a sequence marked circular need not be read across
+/// its origin (its join may be no molecule's), so the far look stops there,
+/// as at a linear sequence's end.
+fn stop_at_origin(bases: &mut [u8], from: i64, n: i64, near: std::ops::Range<i64>) {
+    for (p, b) in (from..).zip(bases.iter_mut()) {
+        if (p < 0 || p >= n) && !near.contains(&p) {
+            *b = 4;
+        }
+    }
 }
 
 /// One stretch to test.
@@ -1115,7 +1148,16 @@ fn pass(
     // them whatever one base differs), looked at again within FAR:
     // single-copy anchors on a side where there are enough, else ones
     // repeated up to MAX_COPIES times
-    let again: Vec<bool> = sites.iter().map(|s| !s.own && !s.bases.is_empty() && s.spared.iter().any(|&n| n < MIN_ANCHORS)).collect();
+    let again: Vec<bool> = sites
+        .iter()
+        .map(|s| {
+            // a walk's compartment is a graph's, not in genomes
+            !s.own && !s.bases.is_empty() && s.spared.iter().any(|&n| n < MIN_ANCHORS) && {
+                let (genome, circular) = genomes[s.span.comp];
+                far_fits(circular[s.span.seq], genome.seq_len(s.span.seq), s.len)
+            }
+        })
+        .collect();
     if again.contains(&true) {
         cand.retain(|x| !again[x.1.site as usize]);
         let far = FAR as i64;
@@ -1126,8 +1168,13 @@ fn pass(
                 .filter(|&(i, _)| again[i])
                 .map(|(i, s)| {
                     let (genome, circular) = genomes[s.span.comp];
-                    let lp = s.span.start as i64;
-                    (i, reads::fetch_seq(genome, circular[s.span.seq], s.span.seq, lp - far, lp + s.len as i64 + far))
+                    let (lp, rp) = (s.span.start as i64, s.span.start as i64 + s.len as i64);
+                    let mut bases = reads::fetch_seq(genome, circular[s.span.seq], s.span.seq, lp - far, rp + far);
+                    if circular[s.span.seq] {
+                        let a = ANCHOR as i64;
+                        stop_at_origin(&mut bases, lp - far, genome.seq_len(s.span.seq) as i64, lp - a..rp + a);
+                    }
+                    (i, bases)
                 })
                 .collect()
         });
@@ -1466,7 +1513,7 @@ pub fn gather(
             }
             sp.expected = one * sp.copies.1 as f64;
             let full = if sp.depth > 0.0 { sp.depth / (sp.depth + sp.elsewhere) } else { 1.0 };
-            (sp.call, sp.haplotypes) = call(s.nuclear, sp.length, s.spared, sp.crossing, sp.with, sp.without, sp.other, sp.expected, full, ploidy, sp.copies);
+            (sp.call, sp.haplotypes) = call(s.nuclear, sp.length, s.spared, s.repeated, sp.crossing, sp.with, sp.without, sp.other, sp.expected, full, ploidy, sp.copies);
             sp
         })
         .collect();
@@ -1582,8 +1629,56 @@ mod tests {
     }
 
     #[test]
+    fn reads_holding_neither_across_a_repeated_side_are_no_absence() {
+        // the pilot's NUMT clusters: a side's anchors repeated, every read placed
+        // holding neither (another copy's, or paired across one): unclear
+        assert_eq!(call(true, 4636, [5, 5], true, 44, 0, 0, 44, 35.1, 1.0, 2, (1, 1)), (SpanCall::Unclear, None));
+        assert_eq!(call(false, 500, [10, 10], true, 80, 0, 10, 70, 290.0, 1.0, 2, (1, 1)), (SpanCall::Unclear, None));
+        // single-copy anchors on both sides: the site's own reads, none holding it
+        assert_eq!(call(true, 4636, [5, 5], false, 44, 0, 0, 44, 35.1, 1.0, 2, (1, 1)), (SpanCall::Absent, None));
+        // repeated, but most hold the site without it
+        assert_eq!(call(true, 4636, [5, 5], true, 44, 0, 30, 14, 35.1, 1.0, 2, (1, 1)), (SpanCall::Absent, None));
+        // the copies read together: the reads holding neither lack it
+        assert_eq!(call(true, 4636, [5, 5], true, 88, 0, 0, 88, 70.2, 1.0, 2, (1, 2)), (SpanCall::Absent, None));
+        // some hold it: unclear either way
+        assert_eq!(call(true, 4636, [5, 5], false, 44, 5, 0, 39, 35.1, 1.0, 2, (1, 1)), (SpanCall::Unclear, None));
+    }
+
+    #[test]
+    fn the_far_look_stops_at_a_circles_origin() {
+        // a 5.5 kb circle: 10 kb of far look would reach round onto itself
+        assert!(!far_fits(true, 5_541, 100));
+        assert!(far_fits(false, 5_541, 100));
+        assert!(far_fits(true, 464_267, 100));
+        assert!(!far_fits(true, 10_100, 100));
+        assert!(far_fits(true, 10_101, 100));
+        // a site at 600 (100 bases) on a 20 kb circle: the far look from -4400 to
+        // 5700; the near look reaches -400, so -4400..-400 stops, -400.. is kept
+        let n = 20_000;
+        let (from, lp, rp) = (600 - FAR as i64, 600, 700);
+        let a = ANCHOR as i64;
+        let mut bases = vec![1u8; (rp + FAR as i64 - from) as usize];
+        stop_at_origin(&mut bases, from, n, lp - a..rp + a);
+        let stopped = bases.iter().filter(|&&b| b == 4).count();
+        assert_eq!(stopped, (FAR - ANCHOR) as usize);
+        assert!(bases[..stopped].iter().all(|&b| b == 4) && bases[stopped..].iter().all(|&b| b == 1));
+        // the same site at the circle's end, 19300: across the origin on the right
+        let (from, lp, rp) = (19_300 - FAR as i64, 19_300, 19_400);
+        let mut bases = vec![1u8; (rp + FAR as i64 - from) as usize];
+        stop_at_origin(&mut bases, from, n, lp - a..rp + a);
+        let kept = bases.iter().take_while(|&&b| b == 1).count();
+        assert_eq!(from + kept as i64, rp + a);
+        assert!(bases[kept..].iter().all(|&b| b == 4));
+        // inside the circle: nothing stops
+        let (from, lp, rp) = (10_000 - FAR as i64, 10_000, 10_100);
+        let mut bases = vec![1u8; (rp + FAR as i64 - from) as usize];
+        stop_at_origin(&mut bases, from, n, lp - a..rp + a);
+        assert!(bases.iter().all(|&b| b == 1));
+    }
+
+    #[test]
     fn calls_by_the_share_of_reads_holding_the_insert() {
-        let c = |with: u32, without: u32, other: u32| call(true, 500, [10, 10], (with + without + other) as u64, with, without, other, 30.0, 1.0, 2, (1, 1));
+        let c = |with: u32, without: u32, other: u32| call(true, 500, [10, 10], false, (with + without + other) as u64, with, without, other, 30.0, 1.0, 2, (1, 1));
         assert_eq!(c(30, 0, 0), (SpanCall::AllHaplotypes, Some(2)));
         assert_eq!(c(23, 7, 0), (SpanCall::AllHaplotypes, Some(2)));
         assert_eq!(c(15, 15, 0), (SpanCall::SomeHaplotypes, Some(1)));
@@ -1594,39 +1689,40 @@ mod tests {
         // another allele on the second haplotype: the insert on one
         assert_eq!(c(15, 0, 15), (SpanCall::SomeHaplotypes, Some(1)));
         assert_eq!(c(5, 5, 20), (SpanCall::Unclear, None));
-        // none holds it as assembled, whatever they hold
+        // none holds it as assembled, whatever they hold (single-copy anchors:
+        // the reads are the site's own)
         assert_eq!(c(0, 5, 25), (SpanCall::Absent, None));
         // too few: where more were expected, or not
         assert_eq!(c(2, 2, 0), (SpanCall::TooFew, None));
         // none holding it, far fewer crossing than expected: the reads don't hold the assembly
         // here, and those crossing came from elsewhere
-        assert_eq!(call(true, 500, [10, 10], 0, 0, 0, 0, 20.0, 1.0, 2, (1, 1)), (SpanCall::Unsupported, None));
-        assert_eq!(call(true, 500, [10, 10], 3, 3, 0, 0, 19.9, 1.0, 2, (1, 1)), (SpanCall::TooFew, None));
-        assert_eq!(call(false, 500, [10, 10], 40, 0, 10, 30, 290.0, 1.0, 2, (1, 1)), (SpanCall::Unsupported, None));
-        assert_eq!(call(false, 500, [10, 10], 80, 0, 50, 30, 290.0, 1.0, 2, (1, 1)), (SpanCall::Absent, None));
-        assert_eq!(call(false, 500, [10, 10], 40, 5, 30, 5, 290.0, 1.0, 2, (1, 1)), (SpanCall::SomeCopies, None));
+        assert_eq!(call(true, 500, [10, 10], false, 0, 0, 0, 0, 20.0, 1.0, 2, (1, 1)), (SpanCall::Unsupported, None));
+        assert_eq!(call(true, 500, [10, 10], false, 3, 3, 0, 0, 19.9, 1.0, 2, (1, 1)), (SpanCall::TooFew, None));
+        assert_eq!(call(false, 500, [10, 10], false, 40, 0, 10, 30, 290.0, 1.0, 2, (1, 1)), (SpanCall::Unsupported, None));
+        assert_eq!(call(false, 500, [10, 10], false, 80, 0, 50, 30, 290.0, 1.0, 2, (1, 1)), (SpanCall::Absent, None));
+        assert_eq!(call(false, 500, [10, 10], false, 40, 5, 30, 5, 290.0, 1.0, 2, (1, 1)), (SpanCall::SomeCopies, None));
         // an insert on no haplotype: crossed as often as expected, by reads without it
-        assert_eq!(call(true, 500, [10, 10], 28, 0, 28, 0, 30.0, 1.0, 2, (1, 1)), (SpanCall::Absent, None));
-        assert_eq!(call(true, 30_000, [10, 10], 2, 2, 0, 0, 1.5, 1.0, 2, (1, 1)), (SpanCall::TooLong, None));
-        assert_eq!(call(true, 200_000, [10, 10], 0, 0, 0, 0, 0.0, 1.0, 2, (1, 1)), (SpanCall::TooLong, None));
-        assert_eq!(call(true, 500, [1, 10], 30, 30, 0, 0, 30.0, 1.0, 2, (1, 1)), (SpanCall::NoAnchors, None));
-        assert_eq!(call(true, 500, [10, 2], 30, 30, 0, 0, 30.0, 1.0, 2, (1, 1)), (SpanCall::AllHaplotypes, Some(2)));
+        assert_eq!(call(true, 500, [10, 10], false, 28, 0, 28, 0, 30.0, 1.0, 2, (1, 1)), (SpanCall::Absent, None));
+        assert_eq!(call(true, 30_000, [10, 10], false, 2, 2, 0, 0, 1.5, 1.0, 2, (1, 1)), (SpanCall::TooLong, None));
+        assert_eq!(call(true, 200_000, [10, 10], false, 0, 0, 0, 0, 0.0, 1.0, 2, (1, 1)), (SpanCall::TooLong, None));
+        assert_eq!(call(true, 500, [1, 10], false, 30, 30, 0, 0, 30.0, 1.0, 2, (1, 1)), (SpanCall::NoAnchors, None));
+        assert_eq!(call(true, 500, [10, 2], false, 30, 30, 0, 0, 30.0, 1.0, 2, (1, 1)), (SpanCall::AllHaplotypes, Some(2)));
         // reads of copies too diverged to place lack it, where copies are read together
-        assert_eq!(call(true, 361, [10, 10], 186, 11, 69, 106, 189.0, 1.0, 2, (1, 1)), (SpanCall::Unclear, None));
-        assert_eq!(call(true, 361, [10, 10], 186, 11, 69, 106, 189.0, 1.0, 2, (1, 7)), (SpanCall::SomeHaplotypes, Some(1)));
+        assert_eq!(call(true, 361, [10, 10], false, 186, 11, 69, 106, 189.0, 1.0, 2, (1, 1)), (SpanCall::Unclear, None));
+        assert_eq!(call(true, 361, [10, 10], false, 186, 11, 69, 106, 189.0, 1.0, 2, (1, 7)), (SpanCall::SomeHaplotypes, Some(1)));
         // all the haplotypes of the copies holding it, whatever the share's noise
-        assert_eq!(call(true, 6162, [10, 10], 116, 23, 41, 52, 115.0, 1.0, 2, (1, 7)), (SpanCall::AllHaplotypes, Some(2)));
+        assert_eq!(call(true, 6162, [10, 10], false, 116, 23, 41, 52, 115.0, 1.0, 2, (1, 7)), (SpanCall::AllHaplotypes, Some(2)));
         // a tetraploid: 3 of 4
-        assert_eq!(call(true, 500, [10, 10], 40, 30, 10, 0, 40.0, 1.0, 4, (1, 1)), (SpanCall::SomeHaplotypes, Some(3)));
+        assert_eq!(call(true, 500, [10, 10], false, 40, 30, 10, 0, 40.0, 1.0, 4, (1, 1)), (SpanCall::SomeHaplotypes, Some(3)));
         // an organelle: the reads crossing all found, 200 of them placed
-        assert_eq!(call(false, 500, [10, 10], 900, 160, 40, 0, 900.0, 1.0, 2, (1, 1)), (SpanCall::AllCopies, None));
-        assert_eq!(call(false, 500, [10, 10], 900, 100, 100, 0, 900.0, 1.0, 2, (1, 1)), (SpanCall::SomeCopies, None));
-        assert_eq!(call(false, 500, [10, 10], 900, 0, 200, 0, 900.0, 1.0, 2, (1, 1)), (SpanCall::Absent, None));
+        assert_eq!(call(false, 500, [10, 10], false, 900, 160, 40, 0, 900.0, 1.0, 2, (1, 1)), (SpanCall::AllCopies, None));
+        assert_eq!(call(false, 500, [10, 10], false, 900, 100, 100, 0, 900.0, 1.0, 2, (1, 1)), (SpanCall::SomeCopies, None));
+        assert_eq!(call(false, 500, [10, 10], false, 900, 0, 200, 0, 900.0, 1.0, 2, (1, 1)), (SpanCall::Absent, None));
         // a nuclear copy of its flanks brings a fifth of the reads, which lack the insert
-        assert_eq!(call(false, 500, [10, 10], 900, 140, 60, 0, 900.0, 0.8, 2, (1, 1)), (SpanCall::AllCopies, None));
-        assert_eq!(call(false, 500, [10, 10], 900, 140, 60, 0, 900.0, 1.0, 2, (1, 1)), (SpanCall::SomeCopies, None));
+        assert_eq!(call(false, 500, [10, 10], false, 900, 140, 60, 0, 900.0, 0.8, 2, (1, 1)), (SpanCall::AllCopies, None));
+        assert_eq!(call(false, 500, [10, 10], false, 900, 140, 60, 0, 900.0, 1.0, 2, (1, 1)), (SpanCall::SomeCopies, None));
         // a site's copies read together: two copies, both holding it as assembled
-        let two = |with: u32, without: u32, copies: (u32, u32)| call(true, 500, [10, 10], 60, with, without, 0, 60.0, 1.0, 2, copies);
+        let two = |with: u32, without: u32, copies: (u32, u32)| call(true, 500, [10, 10], false, 60, with, without, 0, 60.0, 1.0, 2, copies);
         assert_eq!(two(60, 0, (2, 2)), (SpanCall::AllHaplotypes, Some(4)));
         // one haplotype of one copy without it: 3 of the 4 copies' haplotypes
         assert_eq!(two(45, 15, (2, 2)), (SpanCall::SomeHaplotypes, Some(3)));
@@ -1634,9 +1730,9 @@ mod tests {
         assert_eq!(two(30, 30, (1, 2)), (SpanCall::AllHaplotypes, Some(2)));
         assert_eq!(two(15, 45, (1, 2)), (SpanCall::SomeHaplotypes, Some(1)));
         // the plastid's inverted repeat: both copies hold it, or one copy's molecules lack it
-        assert_eq!(call(false, 500, [10, 10], 900, 200, 0, 0, 900.0, 1.0, 2, (2, 2)), (SpanCall::AllCopies, None));
-        assert_eq!(call(false, 500, [10, 10], 900, 100, 100, 0, 900.0, 1.0, 2, (2, 2)), (SpanCall::SomeCopies, None));
-        assert_eq!(call(false, 500, [10, 10], 900, 100, 100, 0, 900.0, 1.0, 2, (1, 2)), (SpanCall::AllCopies, None));
+        assert_eq!(call(false, 500, [10, 10], false, 900, 200, 0, 0, 900.0, 1.0, 2, (2, 2)), (SpanCall::AllCopies, None));
+        assert_eq!(call(false, 500, [10, 10], false, 900, 100, 100, 0, 900.0, 1.0, 2, (2, 2)), (SpanCall::SomeCopies, None));
+        assert_eq!(call(false, 500, [10, 10], false, 900, 100, 100, 0, 900.0, 1.0, 2, (1, 2)), (SpanCall::AllCopies, None));
     }
 
     #[test]

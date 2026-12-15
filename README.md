@@ -268,35 +268,39 @@ are `other` (neither within 30 bases, for those an insertion deleted or duplicat
 its length). A read shorter at the site must reach as far
 past its anchors as one with the insert would need to, so long inserts aren't undercounted, and up to 200 reads per stretch are placed, those whose names hash
 lowest, the same at any thread count. The share holding the insert gives the call:
-`all_haplotypes` or `some_haplotypes` with the haplotypes (`M/P`, by the same rule as the
-k-mers'), `unclear` (also where some reads hold it and most hold neither), `low`, `absent` (no
-read holds it as assembled, whatever they hold instead), `all_copies` or `some_copies` in an
-organelle; `unsupported` where no read holds the insert and under a quarter of the 20 or more reads
-expected cross (no read holds the assembly there; those crossing came from a copy elsewhere); under 5
-reads placed, `too_long` where the reads' lengths and the depth give fewer than 5 crossing a
-stretch on every copy (`expected`), else `too_few`; and `no_anchors` where a side has too few
-anchors (below).
+`all_haplotypes` or `some_haplotypes` with the haplotypes (`M/P`, by the same rule as the k-mers'),
+`unclear` (also where some reads hold it and most hold neither), `low`, `absent` (no read holds it
+as assembled, whatever they hold instead, but see below for repeated anchors), `all_copies` or
+`some_copies` in an organelle; `unsupported` where no read holds the insert and under a quarter of
+the 20 or more reads expected cross (no read holds the assembly there; those crossing came from a
+copy elsewhere); under 5 reads placed, `too_long` where the reads' lengths and the depth give fewer
+than 5 crossing a stretch on every copy (`expected`), else `too_few`; and `no_anchors` where a side
+has too few anchors (below).
 
 A side's anchors must leave a read two whatever one base of it differs from the assembly (all but
 the most that share a base): anchors packed together beside a repeat would be lost together from the
 reads of a haplotype that differs there, leaving only the reads of the haplotype assembled. Where a
 side has too few in its kilobase (a repeat beside the stretch, the plastid's inverted repeat), its
-anchors are looked for again within 5 kb (`anchoring`): single-copy ones where there are enough
-(`far`; reads must then reach farther, and `expected` follows the anchors), else ones up to 8 times
-in the compartment. A read crosses a site with repeated anchors between the last left anchor before
-a right one, as across a graph walk below. With one side repeated (`repeated`) the site is still one
-place. With both sides repeated (`copies`) a read crosses only at the site's length, or its length
-without the stretch, and the reads cross every copy of the site, which are tested together: `copies`
-gives those holding the stretch as assembled and all of them (`H/C`: H from the k-mers across its
-breakpoints, C from those across the site without it, or from the reads crossing, as many copies as
-they bring reads for, up to 8, where that is more: paralogues too diverged to share a k-mer across
-the site are crossed and placed all the same). The reads expected are C times one copy's, reads of a
-copy that hold neither arrangement count as lacking the stretch, and the haplotypes are counted over
-the ploidy times C, the stretch being on all of them when on as many as the H copies have. A site
-with one side repeated has its copies counted from the reads too. A stretch in both copies of the
-plastid's inverted repeat is `all_copies` at 2/2. The far look widens the stretch of assembly a call
-speaks for: a side anchored only inside a neighbouring insert that no read holds leaves the stretch
-`unsupported` (`bench/spans/`).
+anchors are looked for again within 5 kb (`anchoring`; on a circle not across its origin farther
+than the first look, nor round onto itself, as a sequence marked circular need not be read across
+its origin): single-copy ones where there are enough (`far`; reads must then reach farther, and
+`expected` follows the anchors), else ones up to 8 times in the compartment. A read crosses a site
+with repeated anchors between the last left anchor before a right one, as across a graph walk below.
+With one side repeated (`repeated`) the site is still one place. With both sides repeated (`copies`)
+a read crosses only at the site's length, or its length without the stretch, and the reads cross
+every copy of the site, which are tested together: `copies` gives those holding the stretch as
+assembled and all of them (`H/C`: H from the k-mers across its breakpoints, C from those across the
+site without it, or from the reads crossing, as many copies as they bring reads for, up to 8, where
+that is more: paralogues too diverged to share a k-mer across the site are crossed and placed all
+the same). The reads expected are C times one copy's, reads of a copy that hold neither arrangement
+count as lacking the stretch, and the haplotypes are counted over the ploidy times C, the stretch
+being on all of them when on as many as the H copies have. A site with one side repeated has its
+copies counted from the reads too. A stretch in both copies of the plastid's inverted repeat is
+`all_copies` at 2/2. The far look widens the stretch of assembly a call speaks for: a side anchored
+only inside a neighbouring insert that no read holds leaves the stretch `unsupported`
+(`bench/spans/`). With a side's anchors repeated and the copies not read together, reads holding
+neither arrangement may be another copy's, or paired across one, so where most do and none holds the
+stretch the call is `unclear`, not `absent`.
 
 On planted transfers (`tests/reads.rs`: 20 into a random genome, reads at a depth of 60 over both
 haplotypes; 13 transfers on both, 2 on one haplotype, 5 in no read), every one gets the right

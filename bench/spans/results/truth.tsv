@@ -11,6 +11,6 @@ ath_tetraploid	organelle	42	42	39	23	too_long 2,untested 1	all_haplotypes 8,some
 ath_tetraploid	all	132	125	106	75	too_long 9,untested 6,some_copies 1,unclear 1,no_anchors 1,some_haplotypes:2/4 1	mixed:3/4,4/4 9,all_haplotypes 8,some_copies 6,mixed:4/4 5,some_haplotypes:3/4 5,mixed 4,some_haplotypes 2,unsupported 2,all_copies 2,mixed:3/4 2,some_haplotypes:1/4 1,some_haplotypes:2/4,3/4 1,all_haplotypes:4/4 1,some_haplotypes:1/4,2/4 1,mixed:2/4 1
 carrot	all_haplotypes	49	47	39	33	untested 3,no_anchors 3,too_long 2	mixed:1/2,2/2 7,some_copies:2/2 2,unsupported 2,mixed:2/2 1,repeated 1,all_copies 1
 carrot	some_haplotypes	21	20	15	10	unclear 2,too_long 2,untested 1	mixed:1/2 6,mixed:2/2 1,all_copies 1,mixed:1/2,2/2 1,repeated 1
-carrot	none	20	19	16	16	untested 2,too_long 1	all_copies 3
+carrot	none	20	19	15	16	untested 2,too_long 1,unclear 1	all_copies 3
 carrot	organelle	46	45	35	25	untested 5,too_long 3,some_copies 1,unsupported 1	some_copies 16,all_haplotypes 3,unsupported 1
-carrot	all	136	131	105	84	untested 11,too_long 8,no_anchors 3,unclear 2,some_copies 1,unsupported 1	some_copies 16,mixed:1/2,2/2 8,mixed:1/2 6,all_copies 5,all_haplotypes 3,unsupported 3,some_copies:2/2 2,mixed:2/2 2,repeated 2
+carrot	all	136	131	104	84	untested 11,too_long 8,unclear 3,no_anchors 3,some_copies 1,unsupported 1	some_copies 16,mixed:1/2,2/2 8,mixed:1/2 6,all_copies 5,all_haplotypes 3,unsupported 3,some_copies:2/2 2,mixed:2/2 2,repeated 2

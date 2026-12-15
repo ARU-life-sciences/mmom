@@ -298,15 +298,18 @@ its haplotypes M/(P·C) are compared with the truth as M/P; with more holding it
 |---|---|---|---|---|
 | Arabidopsis, diploid, depth 30 | 132 | 96 | 103 | 88 |
 | Arabidopsis, tetraploid, depth 60 | 132 | 99 | 106 | 75 |
-| carrot, diploid, depth 30 | 136 | 75 | 105 | 84 |
+| carrot, diploid, depth 30 | 136 | 75 | 104 | 84 |
 
 No transfer right in step 3 is wrong now. Most of the gain is in carrot, whose second
 mitochondrial circle repeats part of the first and whose plastid has its inverted repeat: its
 organelle stretches go from 20 to 35 right of 46, and its nuclear inserts on all haplotypes from 31
-to 39 of 49. By how they were anchored, 265 of 296 `near` stretches are right, 22 of 25 `far`, 19
-of 22 `repeated` and 8 of 15 `copies`. Step 5's span pass took 63 s in Arabidopsis, 131 s in
-the tetraploid and 476 s in carrot; the first build, which looked again at fewer sites, took 54,
-132 and 262 s, on other nodes. Far sites place reads over up to 10 kb of flank.
+to 39 of 49. By how they were anchored, 265 of 296 `near` stretches are right, 19 of 22 `far`, 20
+of 24 `repeated` and 9 of 16 `copies`. The two fixes the pilot called for (below) changed the
+anchors of nine organelle stretches beside a circle's origin, none of their calls, and cost one
+right call: carrot's P67 (105 before them). Step 5's span pass took 80 s in Arabidopsis, 85 s in
+the tetraploid and 514 s in carrot (63, 131 and 476 s before the fixes, and 54, 132 and 262 s for
+the first build, which looked again at fewer sites; each on another node). Far sites place reads
+over up to 10 kb of flank.
 
 Three things the truth showed on the way:
 - **Packed anchors.** A first build anchored a side by single-copy k-mers alone. It called
@@ -340,5 +343,60 @@ spare); `unclear` where the share falls between two haplotype counts (Arabidopsi
 and 6 without) or most reads hold neither arrangement (pieces of mosaic NUMTs and NUMT+MTPT
 chains: carrot's P64 and P69, 4 with and 6 neither); a tetraploid NUPT on 3 of 4 haplotypes read
 as 2 (21 with, 17 without); carrot's P37, a 16.8 kb MTPT with 15 reads placed over two copies, 5
-with it (`some_copies`); and Arabidopsis's P30, an MTPT in no read that 15 of 200 reads hold (as
-in step 3).
+with it (`some_copies`); Arabidopsis's P30, an MTPT in no read that 15 of 200 reads hold (as
+in step 3); and carrot's P67, a NUMT+MTPT in no read with one side repeated, whose 28 reads
+placed all hold neither arrangement: `absent` before the fixes, `unclear` now, as reads across a
+repeated side holding neither may be another copy's.
+
+### On the pilot genomes (2026-12-15)
+
+`results/pilot.tsv` and `results/pilot_kmer_vs_span.tsv` (step 3's, rerun with step 5's build): one
+core each, all twenty genomes, each distinct stretch counted once.
+
+Of 79,719 nuclear stretches, spans now give a call on haplotypes for 64,774 (81%, from 76%): 57,336
+on all haplotypes, 3,829 on some, 3,586 unclear, 15 low and 8 absent. 13,933 still have no anchors
+(18,707 in step 3): 12,019 with both sides short even of k-mers repeated up to eight times, 1,914
+with one. The share called rose in 19 of the 20 genomes (the twentieth had no stretch without
+anchors), most in Rumex (0.57 to 0.75) and Cardamine (0.36 to 0.52). Of 57,610 organelle
+stretches, 57,456 (99.7%, from 90%) are `all_copies`, 16 `some_copies`, 6 unclear, 12 unsupported
+and 120 without anchors (5,440 in step 3).
+
+Against the k-mers' call at the stretch's two junctions (pooled):
+
+| K-mer call | Stretches | Called by spans | Span calls |
+|---|---|---|---|
+| mixed (the two ends disagree) | 23,152 | 22,663 | 19,150 all, 1,803 some, 1,703 unclear, 150 no anchors |
+| all_haplotypes | 21,792 | 21,620 | 21,200 all, 198 some, 222 unclear, 4 no anchors |
+| repeated | 21,541 | 7,848 | 7,558 all, 125 some, 160 unclear, 13,394 no anchors |
+| some_region | 5,929 | 5,918 | 3,993 all, 960 some, 965 unclear |
+| some_insert | 3,061 | 2,972 | 2,091 all, 546 some, 326 unclear |
+| excess_copies | 2,908 | 2,527 | 2,333 all, 104 some, 90 unclear, 311 no anchors |
+
+Spans now settle 98% of the stretches whose ends disagree (95% in step 3) and 7,848 of the
+repeated ones (5,127), and agree with 97% of the k-mers' `all_haplotypes`. Where the k-mers see
+the insert on only some haplotypes, spans call 6,084 of the 8,990 stretches on all.
+
+The first step-5 build showed two kinds of wrong call here that the simulations had not:
+- **`absent` from reads holding neither arrangement.** 64 nuclear and 13 organelle stretches were
+  `absent` where most reads placed held neither the insert nor the site without it (0 with, 0
+  without and 44 neither, say); 71 of them had a side's anchors repeated, whose reads may be
+  another copy's or paired across one. Such a stretch is now `unclear`; with single-copy anchors
+  on both sides it stays `absent`, as 7 of the simulations' 45 right `absent` calls are made. 8 nuclear stretches are `absent` now, no organelle one. Carrot's P67 (above) is
+  the one right call this costs in the simulations.
+- **`unsupported` beside a circle's origin.** 41 organelle stretches were `unsupported`, 1,416 to
+  2,071 reads expected and at most 101 crossing, each where the 5 kb look reached across the
+  origin of a sequence its header marks circular; none of the 750 far looks inside a sequence was.
+  Urtica's mitogenome comes in many such pieces, some of 5–6 kb, round which a 10 kb look wraps
+  onto itself, and in Solanum all 13 stretches whose look crossed the origin were unsupported. The
+  far look now stops at a circle's origin, past where the 1 kb look reached, and is not made where
+  it would wrap round. Of the 41, 34 are now `all_copies` (anchored on their side of the origin),
+  5 have no anchors and 2 are still unsupported; 42 stretches that the look across an origin had
+  called `all_copies` now have no anchors. The 12 still unsupported all lie beside the origins of
+  Urtica's pieces (9 through the 1 kb look, as in step 3) and one of carrot's: sequences marked
+  circular that the reads do not cross at the origin (`--linear` names such sequences).
+
+The span step took 51 minutes a genome on average (38 in step 3, on other nodes): 207 s
+(Arabidopsis, 14 Gb of reads) to 13,872 s (Ranunculus, 355 Gb). Solanum, 838 of whose organelle
+stretches had no anchors in step 3 and are now looked at again, took twice as long (7,430 s
+against 3,496; 13.5 Mb of reads a second, the slowest); that is where speed work would start.
+LSF's peak memory was at most 3 GB (8 GB asked).

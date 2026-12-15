@@ -26,7 +26,11 @@
   together, counted from the k-mers across it or from the reads crossing (diverged paralogues are
   crossed and placed too). `spans.tsv` gains `anchoring` (`near`, `far`, `repeated`, `copies`) and
   `copies` (`H/C`: the copies holding the stretch as assembled, and all), and a stretch read over C
-  copies has its haplotypes counted over the ploidy times C.
+  copies has its haplotypes counted over the ploidy times C. On a circle the 5 kb look stops at the
+  origin (a sequence marked circular need not be read across its origin; 41 organelle stretches in
+  the pilot genomes had been called unsupported so), and none is made where it would reach round a
+  circle onto itself. Where a side is repeated and most reads placed hold neither arrangement, a
+  stretch none holds is `unclear`, not `absent` (the reads may be another copy's).
 - `mmom simulate --site-changes N`: each insertion also deletes 1 to N host bases at its site or
   duplicates the 1 to N bases before it, or neither; haplotypes without the copy have the site as it
   was, and `truth.tsv` gains a `site` column.

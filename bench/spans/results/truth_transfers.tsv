@@ -6,7 +6,7 @@ ath	P4	nuclear-in-mito	227	duplication:13	all	organelle	E504	all_copies	-	168	32
 ath	P5	nuclear-in-mito	164	-	all	organelle	E654	all_copies	-	168	32	0	119/101	near	1/1	1	all_copies	-	1
 ath	P6	nuclear-in-mito	840	-	all	organelle	E847	all_copies	-	157	43	0	100/118	near	1/1	1	all_haplotypes	-	0
 ath	P7	nuclear-in-mito	169	-	all	organelle	E522	all_copies	-	166	34	0	109/107	near	1/1	1	all_haplotypes	-	0
-ath	P8	nuclear-in-mito	448	duplication:6	all	organelle	E257	all_copies	-	181	19	0	225/509	far	1/1	1	some_copies	-	0
+ath	P8	nuclear-in-mito	448	duplication:6	all	organelle	E257	all_copies	-	161	39	0	121/509	repeated	1/1	1	some_copies	-	0
 ath	P9	nuclear-in-mito	202	deletion:13	all	organelle	E895	all_copies	-	139	61	0	104/118	near	1/1	1	unsupported	-	0
 ath	P10	nuclear-in-mito	1424	deletion:3	all	organelle	E763	all_copies	-	159	41	0	110/123	near	1/1	1	all_haplotypes	-	0
 ath	P11	nuclear-in-mito	290	duplication:10	all	organelle	E1071	all_copies	-	200	0	0	89/131	near	1/1	1	all_haplotypes	-	0
@@ -49,7 +49,7 @@ ath	P47	mito-in-plastid	1295	duplication:10	all	organelle	E1421	all_copies	-	200
 ath	P48	mito-in-plastid	380	duplication:18	all	organelle	E1428	all_copies	-	200	0	0	576/56	repeated	1/1	1	some_copies	-	0
 ath	P49	mito-in-plastid	193	deletion:10	all	organelle	E1427	all_copies	-	184	16	0	106/137	near	1/1	1	all_copies	-	1
 ath	P50	mito-in-plastid	186	duplication:8	none	none	E1425	absent	-	0	200	0	136/117	near	1/1	1	unsupported	-	1
-ath	P51	mito-in-plastid	466	duplication:20	all	organelle	E1453	all_copies	-	188	0	0	19/533	far	1/1	1	some_copies	-	0
+ath	P51	mito-in-plastid	466	duplication:20	all	organelle	E1453	all_copies	-	188	0	0	19/50	far	1/1	1	some_copies	-	0
 ath	P52	mito-in-plastid	1914	-	all	organelle	E1452	all_copies	-	200	0	0	42/96	near	1/1	1	all_copies	-	1
 ath	P53	numt+mtpt	4719	deletion:8	2/2	all_haplotypes	E1096	all_haplotypes	2/2	13	0	0	130/104	near	1/1	1	all_haplotypes	2/2	1
 ath	P54	numt+mtpt	1615	deletion:17	2/2	all_haplotypes	E1255	all_haplotypes	2/2	32	0	0	99/53	near	1/1	1	all_haplotypes	2/2	1
@@ -138,7 +138,7 @@ ath_tetraploid	P4	nuclear-in-mito	227	duplication:13	all	organelle	E504	all_copi
 ath_tetraploid	P5	nuclear-in-mito	164	-	all	organelle	E654	all_copies	-	155	45	0	119/101	near	1/1	1	all_copies	-	1
 ath_tetraploid	P6	nuclear-in-mito	840	-	all	organelle	E847	all_copies	-	163	37	0	100/118	near	1/1	1	mixed	-	0
 ath_tetraploid	P7	nuclear-in-mito	169	-	all	organelle	E522	all_copies	-	161	39	0	109/107	near	1/1	1	all_haplotypes	-	0
-ath_tetraploid	P8	nuclear-in-mito	448	duplication:6	all	organelle	E257	all_copies	-	178	22	0	225/509	far	1/1	1	some_copies	-	0
+ath_tetraploid	P8	nuclear-in-mito	448	duplication:6	all	organelle	E257	all_copies	-	160	40	0	121/509	repeated	1/1	1	some_copies	-	0
 ath_tetraploid	P9	nuclear-in-mito	202	deletion:13	all	organelle	E895	all_copies	-	152	48	0	104/118	near	1/1	1	unsupported	-	0
 ath_tetraploid	P10	nuclear-in-mito	1424	deletion:3	all	organelle	E763	all_copies	-	162	38	0	110/123	near	1/1	1	all_haplotypes	-	0
 ath_tetraploid	P11	nuclear-in-mito	290	duplication:10	all	organelle	E1071	all_copies	-	200	0	0	89/131	near	1/1	1	all_haplotypes	-	0
@@ -181,7 +181,7 @@ ath_tetraploid	P47	mito-in-plastid	1295	duplication:10	all	organelle	E1421	all_c
 ath_tetraploid	P48	mito-in-plastid	380	duplication:18	all	organelle	E1428	all_copies	-	200	0	0	576/56	repeated	1/1	1	some_copies	-	0
 ath_tetraploid	P49	mito-in-plastid	193	deletion:10	all	organelle	E1427	all_copies	-	180	20	0	106/137	near	1/1	1	all_copies	-	1
 ath_tetraploid	P50	mito-in-plastid	186	duplication:8	none	none	E1425	absent	-	0	200	0	136/117	near	1/1	1	unsupported	-	1
-ath_tetraploid	P51	mito-in-plastid	466	duplication:20	all	organelle	E1453	all_copies	-	200	0	0	19/533	far	1/1	1	some_copies	-	0
+ath_tetraploid	P51	mito-in-plastid	466	duplication:20	all	organelle	E1453	all_copies	-	200	0	0	19/50	far	1/1	1	some_copies	-	0
 ath_tetraploid	P52	mito-in-plastid	1914	-	all	organelle	E1452	all_copies	-	200	0	0	42/96	near	1/1	1	all_copies	-	1
 ath_tetraploid	P53	numt+mtpt	4719	deletion:8	4/4	all_haplotypes	E1096	all_haplotypes	4/4	51	0	0	130/104	near	1/1	1	all_haplotypes	4/4	1
 ath_tetraploid	P54	numt+mtpt	1615	deletion:17	4/4	all_haplotypes	E1255	all_haplotypes	4/4	55	0	0	99/53	near	1/1	1	mixed	3/4,4/4	0
@@ -284,19 +284,19 @@ carrot	P18	nuclear-in-mito	569	duplication:3	all	organelle	E8728	all_copies	-	20
 carrot	P19	nuclear-in-mito	1642	duplication:5	none	none	E14585	absent	-	0	116	0	198/132	far	1/1	1	unsupported	-	1
 carrot	P20	nuclear-in-mito	15389	-	all	organelle	E11519	all_copies	-	200	0	0	114/118	near	1/1	1	all_copies	-	1
 carrot	P21	mtpt	183	duplication:15	all	organelle	E16397	all_copies	-	200	0	0	118/122	near	1/1	1	all_copies	-	1
-carrot	P22	mtpt	268	deletion:18	all	organelle	E16405	too_long	-	0	0	0	74/502	repeated	1/1	0	all_copies	-	1
+carrot	P22	mtpt	268	deletion:18	all	organelle	E16405	too_long	-	0	0	0	74/173	repeated	1/1	0	all_copies	-	1
 carrot	P23	mtpt	129	-	none	none	E16379	absent	-	0	0	200	114/105	near	1/1	1	all_copies	-	0
 carrot	P24	mtpt	13500	duplication:20	all	organelle	E16383	all_copies	-	16	0	4	85/111	near	1/1	1	all_copies	-	1
 carrot	P25	mtpt	109	-	all	organelle	E16376	all_copies	-	200	0	0	96/103	near	1/1	1	all_copies	-	1
 carrot	P26	mtpt	1764	-	none	none	E16394	absent	-	0	200	0	106/99	near	1/1	1	unsupported	-	1
-carrot	P27	mtpt	1807	-	all	organelle	E16405	too_long	-	0	0	0	74/502	repeated	1/1	0	all_copies	-	1
-carrot	P28	mtpt	857	deletion:4	all	organelle	E16398	all_copies	-	134	0	0	235/600	repeated	1/1	1	some_copies	-	0
+carrot	P27	mtpt	1807	-	all	organelle	E16405	too_long	-	0	0	0	74/173	repeated	1/1	0	all_copies	-	1
+carrot	P28	mtpt	857	deletion:4	all	organelle	E16398	all_copies	-	181	0	0	125/600	copies	1/1	1	some_copies	-	0
 carrot	P29	mtpt	347	duplication:12	all	organelle	E16387	all_copies	-	200	0	0	111/95	near	1/1	1	all_copies	-	1
 carrot	P30	mtpt	1729	deletion:20	none	none	E16377	absent	-	0	0	200	108/120	near	1/1	1	unsupported	-	1
 carrot	P31	mtpt	478	-	all	organelle	E16382	all_copies	-	196	0	4	125/92	near	1/1	1	all_copies	-	1
 carrot	P32	mtpt	144	-	all	organelle	E16366	all_copies	-	200	0	0	103/130	near	1/1	1	all_copies	-	1
 carrot	P33	mtpt	1353	-	all	organelle	E16374	all_copies	-	187	0	0	158/60	far	1/1	1	some_copies	-	0
-carrot	P34	mtpt	16530	-	all	organelle	E16405	too_long	-	0	0	0	74/502	repeated	1/1	0	all_copies	-	1
+carrot	P34	mtpt	16530	-	all	organelle	E16405	too_long	-	0	0	0	74/173	repeated	1/1	0	all_copies	-	1
 carrot	P35	mtpt	3244	duplication:4	all	organelle	E16370	all_copies	-	200	0	0	132/65	far	1/1	1	some_copies	-	0
 carrot	P36	mtpt	1245	deletion:4	all	organelle	E16393	all_copies	-	200	0	0	112/105	near	1/1	1	all_copies	-	1
 carrot	P37	mtpt	16819	-	all	organelle	E16401	some_copies	-	5	10	0	590/559	copies	1/2	0	some_copies	-	0
@@ -313,7 +313,7 @@ carrot	P47	mito-in-plastid	147	deletion:8	all	organelle	E16375	untested	-	-	-	-	
 carrot	P48	mito-in-plastid	576	-	all	organelle	E16371	all_copies	-	200	0	0	315/142	far	1/1	1	all_copies	-	1
 carrot	P49	mito-in-plastid	153	deletion:20	all	organelle	E16405	untested	-	-	-	-	-	-	-	0	all_copies	-	1
 carrot	P50	mito-in-plastid	184	deletion:10	none	none	E16372	untested	-	-	-	-	-	-	-	0	all_copies	-	0
-carrot	P51	mito-in-plastid	129	-	all	organelle	E16365	all_copies	-	119	0	0	79/10	far	1/1	1	some_copies	-	0
+carrot	P51	mito-in-plastid	129	-	all	organelle	E16365	all_copies	-	200	0	0	79/175	repeated	1/1	1	some_copies	-	0
 carrot	P52	mito-in-plastid	131	deletion:11	all	organelle	E16392	all_copies	-	167	14	19	124/119	near	1/1	1	all_copies	-	1
 carrot	P53	mito-in-plastid	111	deletion:9	all	organelle	E16369	all_copies	-	167	32	1	128/92	near	1/1	1	all_copies	-	1
 carrot	P54	mito-in-plastid	492	-	all	organelle	E16386	untested	-	-	-	-	-	-	-	0	all_copies	-	1
@@ -329,7 +329,7 @@ carrot	P63	numt+mtpt	2479	-	2/2	all_haplotypes	E5538	all_haplotypes	2/2	25	0	0	1
 carrot	P64	numt+mtpt	3556	deletion:3	1/2	some_haplotypes	E8652	unclear	-	4	0	6	19/6	far	1/1	0	mixed	1/2	0
 carrot	P65	numt+mtpt	20064	duplication:14	1/2	some_haplotypes	E5257	too_long	-	0	0	0	102/71	near	1/1	0	mixed	1/2	0
 carrot	P66	numt+mtpt	2120	-	1/2	some_haplotypes	E15560	some_haplotypes	1/2	13	8	0	94/75	near	1/1	1	mixed	1/2	0
-carrot	P67	numt+mtpt	919	deletion:1	none	none	E4079	absent	-	0	0	28	22/495	repeated	1/1	1	unsupported	2/2	1
+carrot	P67	numt+mtpt	919	deletion:1	none	none	E4079	unclear	-	0	0	28	22/495	repeated	1/1	0	unsupported	2/2	1
 carrot	P68	numt+mtpt	2043	duplication:7	2/2	all_haplotypes	E14036	all_haplotypes	2/2	28	0	0	104/111	near	1/1	1	all_haplotypes	2/2	1
 carrot	P69	numt+mtpt	2057	deletion:4	1/2	some_haplotypes	E12184	unclear	-	4	0	6	119/107	near	1/1	0	mixed	1/2	0
 carrot	P70	numt+mtpt	3256	duplication:1	2/2	all_haplotypes	E1565	all_haplotypes	2/2	15	0	0	98/123	near	1/1	1	mixed	2/2	0
