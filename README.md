@@ -6,8 +6,8 @@ searches, mmft reads the sequences, mm-io writes a provenance line into every ta
 
 mmom replaces onsm 0.1, which called minimap2 and samtools. The plan, and the pilot it rests on,
 are in `docs/scope.pdf`. Stages 1 to 4 are here: compartments, organelle repeats, the search,
-events, genes, which way each event's DNA moved, whether the reads hold each event's joins, and
-chains through the organelles' assembly graphs.
+events, genes, which way each event's DNA moved, whether the reads hold each event's joins and
+whole inserted stretches, and chains through the organelles' assembly graphs.
 
 ## Use
 
@@ -184,6 +184,7 @@ and a NUMT copied within the nucleus after it arrived is several events. Transfe
 mmom scan GENOME.fa.gz -o OUT/ --db DIR --kmers TABLE.ktab     (a k-mer table of the reads)
 mmom scan GENOME.fa.gz -o OUT/ --db DIR --reads hifi.bam ...   (the reads themselves)
 mmom reads OUT/ --kmers TABLE.ktab [-o NEW/]                   (added to a finished run)
+mmom reads OUT/ --kmers TABLE.ktab --reads hifi.fa.gz ... --span   (and reads across stretches)
 ```
 
 Where an inserted stretch meets its flank, the k-mers that cross the join occur only in reads from
@@ -301,6 +302,19 @@ only inside a neighbouring insert that no read holds leaves the stretch `unsuppo
 (`bench/spans/`). With a side's anchors repeated and the copies not read together, reads holding
 neither arrangement may be another copy's, or paired across one, so where most do and none holds the
 stretch the call is `unclear`, not `absent`.
+
+Planted in two real assemblies (`bench/spans/`: Arabidopsis as a diploid at a depth of 30 and as
+a tetraploid at 60, carrot at 30; reads of 10-20 kb; some transfers on some haplotypes, a tenth in
+no read), spans get 313 of 400 transfers right, against 247 by the k-mers at their joins, and never
+put an insert on all haplotypes that is on some, or the reverse (211 transfers). On twenty ToL
+genomes' own HiFi reads they call 81% of the nuclear stretches (64,774 of 79,719) and put 99.7% of
+the organelle ones on all copies; they settle 98% of the stretches whose two ends the k-mers call
+differently. What they can't test: stretches whose flanks are repeated more than 8 times even 5 kb
+out (`no_anchors`, most of the rest), stretches longer than the reads cross often enough
+(`too_long`), and the ends of an organelle sequence marked circular whose origin no read crosses
+(`unsupported` beside it: list it with `--linear`). On one core the pass reads 13 to 68 Mb of reads
+a second: 3.5 minutes for Arabidopsis (14 Gb), 51 minutes on average, 3.9 hours for Ranunculus
+(355 Gb), in under 3 GB; threads (`-t`) share the reads' placing.
 
 On planted transfers (`tests/reads.rs`: 20 into a random genome, reads at a depth of 60 over both
 haplotypes; 13 transfers on both, 2 on one haplotype, 5 in no read), every one gets the right
@@ -487,7 +501,10 @@ deep homology of COX1 inside real NUMTs, and three matches to the nuclear ATP sy
 which the nuclear set's models of those genes call homology.
 Planted transfers are found at 94 to 96% in two plants (Arabidopsis 380 of 404, carrot 387 of 403)
 and 89% in a mammal (322 of 360), and the gate (95% of planted copies of 300 bp or more at 85% or
-more found) passes in all three.
+more found) passes in all three. The reads say whether each is there and on how many haplotypes:
+spans (`--span`) get 313 of 400 planted transfers right in three simulated plants, against 247 by
+the k-mers at their joins (`bench/spans/`), and an organelle graph's recombinant side pieces are
+read back within 11% of their planted shares (`bench/spans/`).
 
 ## Install
 
