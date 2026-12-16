@@ -386,15 +386,6 @@ dependencies = [
 
 [[package]]
 name = "mm-io"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bd8a848a754f79f2e0b24f1f9f78beb45b5bbbde7d289e52425b2577ec3e6101"
-dependencies = [
- "xxhash-rust",
-]
-
-[[package]]
-name = "mm-io"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bae336933c20c187189c3236e42646b3ba224e36b144144b6045466fcde2cebf"
@@ -444,7 +435,7 @@ dependencies = [
  "libdeflater",
  "memchr",
  "memmap2",
- "mm-io 0.2.1",
+ "mm-io",
  "zstd",
 ]
 
@@ -455,7 +446,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "73808222e8fe5efaafce79d7f5adc837b4ac2e651694ac3197a483e7f93a68a1"
 dependencies = [
  "memchr",
- "mm-io 0.2.1",
+ "mm-io",
  "mmft 0.7.1",
  "rayon",
  "xxhash-rust",
@@ -463,14 +454,14 @@ dependencies = [
 
 [[package]]
 name = "mmkt"
-version = "0.4.0"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "11caaebfcd60d62ab0c1b54d7892fba455aa153839fe70a3e4c961cccf0c34df"
+checksum = "189b97c299561adabb4bf7b0b2e7e2bc2ffcdee5d335fb18593f804177548eea"
 dependencies = [
  "anyhow",
  "libc",
  "memmap2",
- "mmft 0.7.1",
+ "mmft 0.8.0",
  "mmst",
  "rayon",
  "thiserror",
@@ -483,7 +474,7 @@ dependencies = [
  "anyhow",
  "clap",
  "gfatk",
- "mm-io 0.2.1",
+ "mm-io",
  "mmat",
  "mmft 0.8.0",
  "mmhm",
@@ -494,14 +485,14 @@ dependencies = [
 
 [[package]]
 name = "mmst"
-version = "0.2.4"
+version = "0.2.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "22d39f0392ec4b3b6fabeb339dbc4f496ace5fce562bf8f5e95d127bef00f5d4"
+checksum = "07e9bf0e0c4b7910f91c1061c4d73068d3066b1e8f34c3348171c2ddfbef3911"
 dependencies = [
  "bzip2",
  "flate2",
  "md-5",
- "mm-io 0.1.0",
+ "mm-io",
  "rayon",
  "zflate",
 ]
