@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (Tripogon)
+
+Reads across whole stretches. With `--span`, the reads that cross each inserted stretch from flank
+to flank say whether it is there as assembled, on how many haplotypes, where the k-mers at its two
+joins can't: repeats beside it, copies elsewhere, ends that disagree. Against planted truth in
+three simulated plants, 313 of 400 transfers come out right, against 247 by the k-mers.
 
 - Reads across whole stretches: `scan --span` and `reads --span`, with `--reads` (FASTA or FASTQ),
   test each stretch with the reads that cross it from flank to flank, anchored by single-copy

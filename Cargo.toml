@@ -1,6 +1,6 @@
 [package]
 name = "mmom"
-version = "0.2.0"
+version = "0.3.0"
 authors = ["Max Carter-Brown <max.carter-brown@aru.ac.uk>"]
 edition = "2024"
 license = "MIT"
