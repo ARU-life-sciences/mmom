@@ -16,9 +16,9 @@ include = ["/src", "/tests", "/build.rs", "/Cargo.toml", "/Cargo.lock", "/README
 [dependencies]
 # the search (dc-megablast) and each organelle aligned with itself
 mmat = { version = "0.2.1", default-features = false }
-mmft = { version = "0.7", default-features = false, features = ["zstd"] }
+mmft = { version = "0.8.0", default-features = false, features = ["zstd"] }
 # read k-mer tables (FastK's .ktab and .hist) and counts of chosen k-mers in reads
-mmkt = { version = "0.3", default-features = false }
+mmkt = { version = "0.4.0", default-features = false }
 # organelle assembly graphs (GFA): isoform joins and side paths
 gfatk = { version = "0.9", default-features = false }
 # nhmmscan for organelle genes

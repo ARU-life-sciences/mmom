@@ -45,6 +45,15 @@
   time, CPU and peak memory on stderr; `-q`, `-v`/`-vv`, `--log FILE` and `MM_LOG`. Each line that
   began `mmom: ` now begins `mmom [h:mm:ss] `, its text unchanged; warnings read `mmom: warning: `
   and errors `mmom: error: `. The tables are unchanged.
+- mmft 0.8, mmkt 0.4 and mm-io 0.2.1, with which a `--log FILE` that names one of the inputs is
+  refused (it had overwritten that input with the log). The histogram made in memory from sampled
+  k-mers is mmkt's `Histogram::from_counts`, and each compartment's k-mers are counted in one call
+  to mmkt, which takes the assembly's pieces a batch at a time as they are made (mmom had held 256
+  Mb of them at once). A k-mer's count in the assembly now stops at 32,767 over the whole
+  compartment, as a table's does, rather than in each batch: on the twenty pilot genomes only
+  `copies` in `junctions.tsv` changes, for 16 of 441,206 junctions, all `repeated` in satellites
+  (65,534 to 973,025 before), and every other table is byte-identical, as is every table of
+  `reads --span` on Arabidopsis and carrot and of a planted Arabidopsis scan with no table.
 - `bench/spans/`: read lengths of 38 ToL genomes and how many reads would cross each tested
   stretch and graph side piece, the measurements behind the spanning-read tier; the spans against
   planted truth and on the twenty pilot genomes; the side-piece walks against planted recombining

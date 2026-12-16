@@ -756,20 +756,19 @@ fn assembly_counts(comps: &Compartments, keys: &[u128], k: usize, threads: usize
 /// Bases of a sequence handed to mmkt in one piece: longer ones are cut into
 /// pieces overlapping by k - 1 bases, so each k-mer is in one.
 const PIECE: u64 = 1 << 26;
-/// Bases handed to mmkt at a time, held as letters beside the genome.
-const BATCH: u64 = 1 << 28;
 
 /// [`assembly_counts`] in any genomes, each with its sequences' circularity:
 /// key `i`'s count in genome `g` at `i * genomes + g`. Counted by mmkt's
 /// [`count_set_seqs`](mmkt::Counter::count_set_seqs) on each genome's
-/// sequences, a batch of [`BATCH`] bases at a time, with the k-mers over a
-/// circular sequence's origin as a piece of their own. A count stops at
-/// [`mmkt::MAX_COUNT`] in each batch (a satellite's k-mers).
+/// sequences in pieces of [`PIECE`] bases, with the k-mers over a circular
+/// sequence's origin as a piece of their own. The pieces are made as mmkt
+/// takes them, a batch at a time, so the genome's letters are never all held
+/// beside it. A count stops at [`mmkt::MAX_COUNT`] (a satellite's k-mers).
 pub(crate) fn genome_counts(genomes: &[(&mmat::Genome, &[bool])], keys: &[u128], k: usize, threads: usize) -> Result<Vec<u32>> {
-    genome_counts_in(genomes, keys, k, threads, PIECE, BATCH)
+    genome_counts_in(genomes, keys, k, threads, PIECE)
 }
 
-fn genome_counts_in(genomes: &[(&mmat::Genome, &[bool])], keys: &[u128], k: usize, threads: usize, piece: u64, batch: u64) -> Result<Vec<u32>> {
+fn genome_counts_in(genomes: &[(&mmat::Genome, &[bool])], keys: &[u128], k: usize, threads: usize, piece: u64) -> Result<Vec<u32>> {
     let nc = genomes.len();
     let mut out = vec![0u32; keys.len() * nc];
     if keys.is_empty() {
@@ -779,51 +778,31 @@ fn genome_counts_in(genomes: &[(&mmat::Genome, &[bool])], keys: &[u128], k: usiz
         .map_err(|e| Error::Invalid(format!("k-mers to count: {e}")))?;
     debug_assert!(list.iter().map(|(x, _)| x.bits()).eq(keys.iter().copied()));
     let counter = mmkt::Counter::new(k).map_err(|e| Error::Invalid(format!("k = {k}: {e}")))?.threads(threads);
-    let count = |held: &mut Vec<Vec<u8>>, out: &mut [u32], c: usize| -> Result<()> {
-        if held.is_empty() {
-            return Ok(());
-        }
-        let counts = counter
-            .count_set_seqs(mmkt::matrix::KmerSet::List(&list), held.iter())
-            .map_err(|e| Error::Invalid(format!("counting the assembly's k-mers: {e}")))?;
-        for (i, n) in counts.into_iter().enumerate() {
-            out[i * nc + c] += n as u32;
-        }
-        held.clear();
-        Ok(())
-    };
+    let over = k as u64 - 1;
     for (c, &(genome, circular)) in genomes.iter().enumerate() {
-        let mut held: Vec<Vec<u8>> = Vec::new();
-        let mut bases = 0u64;
-        for (s, &circular) in circular.iter().enumerate().take(genome.len()) {
+        let pieces = circular.iter().enumerate().take(genome.len()).flat_map(|(s, &circular)| {
             let len = genome.seq_len(s);
-            let mut p = 0;
-            while p < len {
+            let body = (0..len).step_by(piece as usize).map(move |p| {
                 let mut v = Vec::new();
-                genome.letters(s, p, (p + piece + k as u64 - 1).min(len), &mut v);
-                bases += v.len() as u64;
-                held.push(v);
-                p += piece;
-                if bases >= batch {
-                    count(&mut held, &mut out, c)?;
-                    bases = 0;
-                }
-            }
-            if circular && len > 0 {
-                // the k-mers over the origin: the last k - 1 bases and the first k - 1
-                let m = (k as u64 - 1).min(len);
+                genome.letters(s, p, (p + piece + over).min(len), &mut v);
+                v
+            });
+            // the k-mers over the origin: the last k - 1 bases and the first k - 1
+            let origin = (circular && len > 0).then(|| {
+                let m = over.min(len);
                 let mut v = Vec::new();
                 genome.letters(s, len - m, len, &mut v);
                 genome.letters(s, 0, m, &mut v);
-                bases += v.len() as u64;
-                held.push(v);
-            }
-            if bases >= batch {
-                count(&mut held, &mut out, c)?;
-                bases = 0;
-            }
+                v
+            });
+            body.chain(origin)
+        });
+        let counts = counter
+            .count_set_seqs(mmkt::matrix::KmerSet::List(&list), pieces)
+            .map_err(|e| Error::Invalid(format!("counting the assembly's k-mers: {e}")))?;
+        for (i, n) in counts.into_iter().enumerate() {
+            out[i * nc + c] = n as u32;
         }
-        count(&mut held, &mut out, c)?;
     }
     Ok(out)
 }
@@ -1049,29 +1028,12 @@ pub fn histogram_depth(h: &mmkt::Histogram, size: Option<u64>) -> std::result::R
 }
 
 /// A histogram of `k`-mers made in memory from (count, distinct k-mers)
-/// pairs (counts of 0 left out), through mmkt's reader of FastK's `.hist`
-/// layout: `k`, `low` (1), `high` (one past the highest count), the
-/// instances of the two end entries, then the k-mers at each count.
+/// pairs (counts or k-mers of 0 left out), by mmkt's
+/// [`from_counts`](mmkt::Histogram::from_counts): counts 1 to
+/// [`mmkt::MAX_COUNT`], as counting makes them.
 pub(crate) fn histogram_of(k: usize, counts: impl IntoIterator<Item = (u32, i64)>) -> mmkt::Histogram {
-    const HIGH: u32 = mmkt::MAX_COUNT as u32;
-    let mut by: BTreeMap<u32, i64> = BTreeMap::new();
-    for (c, n) in counts {
-        if c > 0 && n > 0 {
-            *by.entry(c.min(HIGH)).or_default() += n;
-        }
-    }
-    let high = by.keys().next_back().map_or(2, |&c| (c + 1).clamp(2, HIGH));
-    let n = |c: u32| by.get(&c).copied().unwrap_or(0);
-    let mut buf = Vec::with_capacity(28 + 8 * high as usize);
-    buf.extend_from_slice(&(k as i32).to_le_bytes());
-    buf.extend_from_slice(&1i32.to_le_bytes());
-    buf.extend_from_slice(&(high as i32).to_le_bytes());
-    buf.extend_from_slice(&n(1).to_le_bytes());
-    buf.extend_from_slice(&(by.range(high..).map(|(&c, &x)| c as i64 * x).sum::<i64>()).to_le_bytes());
-    for c in 1..=high {
-        buf.extend_from_slice(&n(c).to_le_bytes());
-    }
-    mmkt::Histogram::read_from(&mut buf.as_slice()).expect("a histogram in FastK's layout")
+    let pairs = counts.into_iter().filter(|&(c, n)| c > 0 && n > 0).map(|(c, n)| (c as u64, n as u64));
+    mmkt::Histogram::from_counts(k, pairs).expect("k checked when the reads were opened")
 }
 
 /// The median of some counts.
@@ -1671,7 +1633,7 @@ mod tests {
     #[test]
     fn a_histogram_made_in_memory_is_the_one_given() {
         let h = histogram_of(31, [(1, 10), (2, 4), (40, 7), (0, 5), (3, 0)]);
-        assert_eq!((h.k(), h.low(), h.high()), (31, 1, 41));
+        assert_eq!((h.k(), h.low(), h.high()), (31, 1, mmkt::MAX_COUNT as u32));
         assert_eq!(h.iter().filter(|x| x.1 > 0).collect::<Vec<_>>(), [(1, 10), (2, 4), (40, 7)]);
         assert_eq!((h.distinct(), h.instances()), (21, 10 + 8 + 280));
     }
@@ -1790,9 +1752,20 @@ mod tests {
     }
 
     #[test]
+    fn a_satellites_count_stops_at_mmkts_cap_whatever_the_pieces() {
+        // 40,000 copies of one 11-mer (a run of A) in pieces of 1,000 bases: one count per
+        // genome, stopping at MAX_COUNT (mmom's own batches had summed theirs past it)
+        let k = 11;
+        let g = mmat::Genome::from_seqs([("sat", vec![b'A'; 40_010])]);
+        let genomes: [(&mmat::Genome, &[bool]); 1] = [(&g, &[false])];
+        let x = canonical_at(&vec![code(b'A'); k], 0, k).unwrap();
+        assert_eq!(genome_counts_in(&genomes, &[x], k, 2, 1_000).unwrap(), [mmkt::MAX_COUNT as u32]);
+    }
+
+    #[test]
     fn assembly_counts_are_each_k_mer_once_whatever_the_pieces() {
         // random sequences with lowercase and an N run, two circular (one shorter than k), and
-        // a tandem repeat, counted in pieces of 50 bases and batches of 120 against a plain count
+        // a tandem repeat, counted in pieces of 50 bases against a plain count
         let k = 11;
         let mut seed = 11u64;
         let mut rnd = |n: u64| {
@@ -1832,7 +1805,7 @@ mod tests {
         keys.sort_unstable();
         keys.dedup();
         assert!(want[1].values().any(|&n| n >= 20), "the repeat's k-mers occur many times");
-        let got = genome_counts_in(&genomes, &keys, k, 2, 50, 120).unwrap();
+        let got = genome_counts_in(&genomes, &keys, k, 2, 50).unwrap();
         for (i, x) in keys.iter().enumerate() {
             for g in 0..2 {
                 assert_eq!(got[i * 2 + g], want[g].get(x).copied().unwrap_or(0), "key {i} in genome {g}");

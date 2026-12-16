@@ -305,6 +305,14 @@ fn the_run_log_follows_the_flags() {
     let failed = run(&["check", "-q", "/nonexistent/genome.fa"]);
     let err = String::from_utf8_lossy(&failed.stderr);
     assert!(!failed.status.success() && err.contains("mmom failed after ") && err.contains("mmom: error: ") && !err.contains("started"), "{err}");
+    // a log named as one of the inputs is refused, the input left as it was (mm-io 0.2.0 had
+    // emptied it)
+    let copy = dir.join("genome.fa");
+    fs::copy(&path, &copy).unwrap();
+    let before = fs::read(&copy).unwrap();
+    let clash = run(&["check", copy.to_str().unwrap(), "--log", copy.to_str().unwrap()]);
+    assert!(!clash.status.success(), "{}", String::from_utf8_lossy(&clash.stderr));
+    assert_eq!(fs::read(&copy).unwrap(), before);
 }
 
 /// Rows of a TSV table after any `#` lines, as maps from column to value.
