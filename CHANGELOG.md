@@ -21,7 +21,9 @@
     45 sites with neither flank (640), 504 settled (404). The relative's calls agree with the other
     lines of direction as often as before (248 of 278 and 110 of 122, against 270 of 299 and 101
     of 110), and the split's divergence moves from 0.0434 to 0.0441 and from 0.2464 to 0.2487.
-  - The build holds mmft 0.7.1 (mmhm), 0.8.0 (mmkt) and 0.9.0 until those move to 0.9.
+- mmkt 0.6.0, built on mmst 0.3.1 and mmft 0.9.0, so the build no longer holds mmft 0.8.0 (it
+  holds 0.7.1, for mmhm, and 0.9.0). mmkt hands the reads of a BAM file over in batches of about
+  128 KB of compressed BAM, where it was about 4 MB; its API is unchanged.
 
 ## 0.3.1 (Steptorhamphus)
 
