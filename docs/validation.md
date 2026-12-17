@@ -57,7 +57,7 @@ negative control, 10 transfers of each kind were planted into each assembly and 
 real reads, which never held them: all 498 planted joins tested in the five genomes are
 unsupported, and only 2 of 578,152 other junctions are, both places where the reads lack the
 assembly's own sequence (the origin of carrot's second mitochondrial circle, and a satellite's
-edge). The read step takes 5 to 135 s on one core, mostly reading the table's pages from Lustre;
+edge). The read step takes 5 to 135 s on one core, mostly reading the table's pages from a networked file system;
 counting from Arabidopsis's 10.3 GB HiFi BAM instead takes 139 s on 4 threads and gives the same
 counts.
 

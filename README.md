@@ -1,6 +1,6 @@
 # mmom
 
-mmom (my minimal organelle mapper) is a command-line tool and Rust library that finds the DNA
+mmom (my minimal organelle mapper) is a command-line tool and Rust library. It finds the DNA
 shared between the nuclear, mitochondrial and plastid genomes (or any other organelle) of one
 genome assembly, and says which way each piece moved. It writes TSV and BED tables of events
 (NUMTs, NUPTs, MTPTs and the rarer directions) with their evidence, read support and ages. It is
