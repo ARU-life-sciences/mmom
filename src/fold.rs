@@ -254,6 +254,10 @@ pub fn find(comps: &Compartments, opts: &Options) -> Result<Folds> {
         let mut ao = AlignOptions::default();
         ao.threads = opts.threads;
         ao.cigar = CigarTag::Eqx;
+        // mmat keeps alignments whose mean span is `align_min` or more; a repeat of `min_len`
+        // columns spans fewer bases where it has indels, so cut below it and leave the cut to
+        // the columns test that follows
+        ao.align_min = (opts.min_len * 9 / 10).clamp(51, u32::MAX as u64) as u32;
         align::align_each(g, None, &ao, |a| {
             let q = Place { seq: a.query.seq, start: a.query.start, end: a.query.end };
             let t = Place { seq: a.target.seq, start: a.target.start, end: a.target.end };

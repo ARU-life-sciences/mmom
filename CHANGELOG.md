@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+- mmat 0.3.0 and mmft 0.9.0. mmat's aligner, which folds each organelle onto itself and compares
+  a run with a relative, is now FastGA 1.5.2 with FastGA's bugs fixed. Set beside 0.3.1 on 36 runs
+  (`bench/deps`: the 20 pilot genomes with their k-mer tables, 9 oaks, two relatives, five
+  simulations), 31 give every table byte for byte, and so do the scans of six simulated genomes
+  (the same outcome for each of 807 planted transfers). The changes:
+  - Repeats: mmat now applies its minimum length to the mean of an alignment's two spans, which
+    dropped a 100-column repeat spanning 100 and 99 bases (_Arabidopsis_); mmom now asks mmat for
+    alignments from 90 bases and leaves the cut to its own (100 columns), as before. mmat also
+    writes an alignment of a genome with itself once, with its mirror image, where FastGA could
+    write a second, tighter one found from the other copy's side: two repeats of 99.6-99.8%
+    identity lie inside longer alignments of 82-93% and are no longer found (598 bp in _Phleum
+    pratense_'s mitochondrion, 280 bp in _Ranunculus repens_'), changing 3 events' classes. A
+    plastid inverted repeat (_Chenopodium album_) aligns at 100% over 24,697 columns where it gave
+    99.59% over 24,748, with the same ends.
+  - `--relative`: more of the relative's sites align. Sycamore against field maple: no nuclear site
+    now has neither flank aligned (742 had), 2,265 sites settled (2,206); carrot against parsnip:
+    45 sites with neither flank (640), 504 settled (404). The relative's calls agree with the other
+    lines of direction as often as before (248 of 278 and 110 of 122, against 270 of 299 and 101
+    of 110), and the split's divergence moves from 0.0434 to 0.0441 and from 0.2464 to 0.2487.
+  - The build holds mmft 0.7.1 (mmhm), 0.8.0 (mmkt) and 0.9.0 until those move to 0.9.
+
 ## 0.3.1 (Steptorhamphus)
 
 - Fixed: `mmom --help` opened with the documentation of mm-io's run-log flags in place of mmom's
