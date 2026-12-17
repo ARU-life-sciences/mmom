@@ -128,8 +128,8 @@ Classes:
   403) and 89% in a mammal (322 of 360).
 - **Controls.** Shuffled organelles give no events (six runs).
 - **Read support.** Reads crossing whole stretches (`--span`) get 313 of 400 planted transfers
-  right, against 247 by the k-mers at their joins. All 498 planted joins that no read holds are called unsupported, and so are only 2
-  of 578,152 other junctions.
+  right, against 247 by the k-mers at their joins. All 498 planted joins that no read holds are
+  called unsupported, and so are only 2 of 578,152 other junctions.
 
 [docs/validation.md](docs/validation.md) has the methods and the rest of the results; the scripts
 are in `bench/`.
