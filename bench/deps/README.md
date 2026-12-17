@@ -47,3 +47,21 @@ With the fix (job 968898), `scan_ath` gives 0.3.1's tables again and the other 5
 0.3.0's: of the 399 tables, 371 are 0.3.1's and 28 differ, all as above; with the six simulated
 scans (jobs 960033-5, 968899-901), every table of `events`, `hits` and `repeats` and every score is
 0.3.1's.
+
+## mmkt 0.6.0 against the build before it (2026-12-17)
+
+The build before (main at 5a999a3, mmkt 0.5.0) and the one with mmkt 0.6.0, on all 36 cases and
+on four more run the same way with `run.sh`: `reads` of the `scan_ath` output with _Arabidopsis_'s
+HiFi BAM (11.1 GB) on 1 and 4 threads, `reads --span` with the reads as FASTA and the k-mer table,
+and a planted genome (`simulate --site-changes 20 --reads 30 --ploidy 2 --seed 11`) scanned with
+`--reads --span`. Every table of every case is the same in both builds: 399 tables of the 36 cases
+and 54 of the four. The ToL pipeline removed the BAM from disk during the 1-thread case's third
+run, so that case's two complete runs were compared by hand.
+
+| BAM, `reads` | before | before, again | mmkt 0.6.0 |
+|---|---|---|---|
+| 4 threads: wall, peak memory | 92 s, 854 MB | 93 s, 863 MB | 92 s, 493 MB |
+| 1 thread: wall, peak memory | 421 s, 546 MB | (no BAM) | 459 s, 443 MB |
+
+Over the 31 scans, the new build's wall time is 0.996 of the old build's second run (geometric
+mean). Single cases vary by up to 2.6 times between runs of either build, from reading the inputs.

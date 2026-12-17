@@ -23,7 +23,11 @@
     of 110), and the split's divergence moves from 0.0434 to 0.0441 and from 0.2464 to 0.2487.
 - mmkt 0.6.0, built on mmst 0.3.1 and mmft 0.9.0, so the build no longer holds mmft 0.8.0 (it
   holds 0.7.1, for mmhm, and 0.9.0). mmkt hands the reads of a BAM file over in batches of about
-  128 KB of compressed BAM, where it was about 4 MB; its API is unchanged.
+  128 KB of compressed BAM, where it was about 4 MB; its API is unchanged. Set beside the build
+  before it, every table is byte for byte the same (453 tables): `reads` from _Arabidopsis_'s
+  HiFi BAM (11.1 GB) on 1 and 4 threads, `reads --span`, a planted scan with `--span`, and the 36
+  runs of `bench/deps`. The BAM takes as long to read on 4 threads (92 s) in 493 MB of memory,
+  where it took 854-863 MB; scan times don't change.
 
 ## 0.3.1 (Steptorhamphus)
 
