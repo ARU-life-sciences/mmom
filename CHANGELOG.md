@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Fixed: `mmom --help` opened with the documentation of mm-io's run-log flags in place of mmom's
+  own description (`-h` and the subcommands' help were right). Since 0.3.0.
+
 ## 0.3.0 (Tripogon)
 
 Reads across whole stretches. With `--span`, the reads that cross each inserted stretch from flank

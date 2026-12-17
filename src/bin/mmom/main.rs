@@ -13,7 +13,9 @@ use mmom::{Compartments, Folds, Inputs, Options, Run};
 #[command(
     name = "mmom",
     version,
-    about = "My minimal organelle mapper: DNA shared between the nucleus and the organelles of one genome assembly"
+    about = "My minimal organelle mapper: DNA shared between the nucleus and the organelles of one genome assembly",
+    // without this, `--help` shows the doc comment of mm-io's LogArgs, flattened below
+    long_about = None
 )]
 struct Cli {
     #[command(subcommand)]

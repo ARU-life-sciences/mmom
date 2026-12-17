@@ -218,6 +218,17 @@ fn mmom(args: &[&str]) -> std::process::Output {
     out
 }
 
+#[test]
+fn the_long_help_is_mmoms_own() {
+    // 0.3.0's `--help` opened with the doc comment of mm-io's LogArgs, flattened into the command
+    for flag in ["-h", "--help"] {
+        let out = mmom(&[flag]);
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(text.starts_with("My minimal organelle mapper"), "mmom {flag}: {text}");
+        assert!(!text.contains("Flatten them into the tool's arguments"), "mmom {flag}: {text}");
+    }
+}
+
 fn tables(dir: &Path) -> Vec<(String, Vec<u8>)> {
     let mut v: Vec<(String, Vec<u8>)> = fs::read_dir(dir)
         .unwrap()
