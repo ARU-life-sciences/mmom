@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.1 (Steptorhamphus)
 
 - Fixed: `mmom --help` opened with the documentation of mm-io's run-log flags in place of mmom's
   own description (`-h` and the subcommands' help were right). Since 0.3.0.
