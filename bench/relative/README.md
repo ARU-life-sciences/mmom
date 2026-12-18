@@ -158,3 +158,40 @@ With the rule, `mmom relative` makes 21 more calls in sycamore, 3 in carrot and 
 (E26, mito>nuclear); the 21 on events that the other lines had directed all name the same
 recipient. The splits barely move (sycamore 0.0425 to 0.0434; carrot 0.2466 to 0.2464; squirrel
 0.142 as before), and the bats are unchanged.
+
+## Relatives at increasing distance (2026-12-18)
+
+How much does `--relative` gain, and how far out does it still help? `ladder.sh` adds each of ten
+relatives of carrot (drDauCaro2.hap1.1) to one scan without them (`--db viridiplantae`, one
+thread): alone (`single_I`), and the closest I together (`cum_I`). `ladder.py BASE RUN...` sets
+each run beside the scan: the nuclear sites settled (filled or empty), the events the other lines
+had left unresolved and the relatives directed, and on events the other lines had directed,
+whether the relatives put the host on the same side and the grades they raised (all columns in
+`results/carrot_ladder.tsv`). The scan has
+2,822 nuclear events; of all its events 628 are unresolved, 1,438 weak, 178 moderate and 1 strong.
+
+| Relative (`ladder_rungs.tsv`) | Group | Sites settled | Unresolved directed | Grades raised | Split (K*) | Time |
+|---|---|---|---|---|---|---|
+| _Torilis japonica_ | Apioideae | 725 | 78 | 169 | 0.221 (0.194-0.266) | 4 min |
+| _Anthriscus sylvestris_ | Apioideae | 898 | 55 | 133 | 0.161 (0.148-0.179) | 15 min |
+| _Pastinaca sativa_ | Apioideae | 504 | 54 | 88 | 0.249 (0.214-0.304) | 6 min |
+| _Oenanthe lachenalii_ | Apioideae | 536 | 66 | 140 | - | 2 min |
+| _Eryngium campestre_ | Saniculoideae | 164 | 9 | 41 | - | 3 min |
+| _Hedera helix_ | Araliaceae | 504 | 10 | 26 | 0.177 | 3 min |
+| _Senecio vulgaris_ | Asterales | 454 | 1 | 1 | - | 4 min |
+| _Solanum nigrum_ | Solanales | 496 | 0 | 2 | 0.231 | 6 min |
+| _Arabidopsis thaliana_ | Brassicales | 1 | 0 | 1 | - | 1 min |
+| _Phleum pratense_ | Poales | 0 | 0 | 1 | - | 4 min |
+
+Each relative in carrot's subfamily directs 9-12% of the unresolved events and raises 88-169
+grades; another subfamily or family directs about ten; other orders nothing. Stacked, two
+relatives direct 110, four 157 and six to ten 164 (26%), with moderate calls 178 to 417 and strong
+1 to 47; all ten take 39 minutes and 2.0 GB. No relative put the host on the other side from the
+other lines (0 of 331 directed events with all ten); one event became conflicting, two relatives
+disagreeing. Carrot's other haplotype (`../haplotype`) directs 57 of the 628, only 12 of them among
+the relatives' 164: together 209 (33%).
+
+The splits don't follow the tree (_Anthriscus_ nearer than _Torilis_), and past the family the
+settled sites are nearly all filled (ivy 456 of 504, flanks only 5% apart): organelle-like DNA
+beside the inserts aligning rather than the same sites. Those sites are `older` and cast no vote,
+so directions are safe, but a split or age from a relative outside the family means little.

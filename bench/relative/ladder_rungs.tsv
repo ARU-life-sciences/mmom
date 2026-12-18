@@ -1,0 +1,11 @@
+# rung	name	assembly (ToL release, FASTA)
+1	torilis	/lustre/scratch122/tol/data/5/3/b/a/d/d/Torilis_japonica/assembly/release/drTorJapo1.hap1.2/insdc/GCA_965197025.2.fa.gz
+2	anthriscus	/lustre/scratch122/tol/data/1/7/a/7/1/6/Anthriscus_sylvestris/assembly/release/drAntSylv1.hap1.1/insdc/GCA_982936505.1.fa.gz
+3	parsnip	/lustre/scratch122/tol/data/d/a/0/b/5/6/Pastinaca_sativa/assembly/release/drPasSati1.hap1.1/insdc/GCA_986280955.1.fa.gz
+4	oenanthe	/lustre/scratch122/tol/data/8/5/a/d/c/5/Oenanthe_lachenalii/assembly/release/drOenLach1.hap1.1/insdc/GCA_988223245.1.fa.gz
+5	eryngium	/lustre/scratch122/tol/data/7/d/0/d/f/5/Eryngium_campestre/assembly/release/drEryCamp1.hap1.1/insdc/GCA_985198275.1.fa.gz
+6	ivy	/lustre/scratch122/tol/data/9/0/5/2/5/e/Hedera_helix/assembly/release/drHedHeli1.2/insdc/GCA_947179155.2.fa.gz
+7	senecio	/lustre/scratch122/tol/data/f/f/7/c/3/e/Senecio_vulgaris/assembly/release/daSenVulg1.hap1.1/insdc/GCA_988225185.1.fa.gz
+8	solanum	/lustre/scratch122/tol/data/f/d/e/e/a/6/Solanum_nigrum/assembly/release/daSolNigr1.hap1.1/insdc/GCA_964243065.1.fa.gz
+9	arabidopsis	/lustre/scratch122/tol/data/a/9/2/8/7/3/Arabidopsis_thaliana/assembly/release/ddAraThal4.1/insdc/GCA_933208065.1.fa.gz
+10	phleum	/lustre/scratch122/tol/data/4/d/3/a/2/c/Phleum_pratense/assembly/release/lpPhlPrat1.hap1.2/insdc/GCA_965605815.2.fa.gz
