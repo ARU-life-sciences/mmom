@@ -58,6 +58,10 @@
 //!   and the second going on where it goes on (each within
 //!   [`Options::min_len`]), with a plastid stretch of the mitochondrion
 //!   reaching that join from one side ([`assign_full`]).
+//! - **Relative** and **haplotype** ([`crate::relative`]): a relative's
+//!   genome has the recipient's site empty and the donor's filled; another
+//!   haplotype of this individual has the nuclear site empty, so the nucleus
+//!   received the DNA. Their votes come in through [`assign_with`].
 //!
 //! The grade counts the lines that agree: none is unresolved, one weak, two
 //! moderate, three or more strong; lines that disagree make it conflicting,
@@ -158,6 +162,9 @@ pub enum Line {
     Junction,
     /// A relative's genome has one site empty and the other filled ([`crate::relative`]).
     Relative,
+    /// Another haplotype of this individual has the nuclear site empty
+    /// ([`crate::relative`]): the nucleus received the DNA.
+    Haplotype,
 }
 
 impl Line {
@@ -170,6 +177,7 @@ impl Line {
             Line::Copies => "copies",
             Line::Junction => "junction",
             Line::Relative => "relative",
+            Line::Haplotype => "haplotype",
         }
     }
 }
@@ -361,7 +369,7 @@ pub fn assign(comps: &Compartments, folds: &Folds, matches: &[Match], genes: &[G
 }
 
 /// [`assign`], with more votes for each event (as `events`; empty for none):
-/// the relative line's ([`crate::relative::votes`]). They are dropped for an
+/// the relative and haplotype lines' ([`crate::relative::votes`]). They are dropped for an
 /// event whose organelle stretch at least [`Options::copies_min`] nuclear
 /// events share, where the copies line speaks: each nuclear copy's site
 /// dates that copy, not the transfer.

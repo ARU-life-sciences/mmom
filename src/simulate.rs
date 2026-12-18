@@ -1303,6 +1303,18 @@ pub fn write_relative(w: &mut impl Write, comps: &Compartments, sim: &Simulated)
     }
 }
 
+/// Writes the nucleus's other haplotype `h` (1 for the second, up to
+/// [`Haplotypes::ploidy`] - 1) as FASTA, as [`write_fasta`] writes the
+/// assembly's nucleus: the haplotype an assembler would give beside the
+/// first, with the transfers it lacks left out, for `scan --haplotype`. It
+/// has no organelles (the first holds them, as in ToL's releases).
+pub fn write_haplotype(w: &mut impl Write, comps: &Compartments, haps: &Haplotypes, h: usize) -> io::Result<()> {
+    let nuclear = comps.find(NUCLEAR).expect("a nucleus");
+    let mut seqs: Vec<Vec<Vec<u8>>> = vec![Vec::new(); comps.list.len()];
+    seqs[nuclear] = haps.others[h - 1].clone();
+    write_seqs(w, comps, &seqs)
+}
+
 fn write_seqs(w: &mut impl Write, comps: &Compartments, seqs: &[Vec<Vec<u8>>]) -> io::Result<()> {
     for (c, comp) in comps.list.iter().enumerate() {
         let desc = match comp.name.as_str() {

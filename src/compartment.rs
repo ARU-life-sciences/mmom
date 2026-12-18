@@ -137,6 +137,17 @@ impl Compartments {
     /// Reads the assembly (and any organelle files) and sorts the sequences.
     /// `threads` inflate BGZF input (0 for the default).
     pub fn read(inputs: &Inputs, threads: usize) -> Result<Compartments> {
+        Compartments::load(inputs, threads, true)
+    }
+
+    /// [`Compartments::read`] for a genome compared with this one (a
+    /// relative's, or another haplotype), which may name no organelle: then
+    /// it holds the nucleus alone.
+    pub fn read_other(inputs: &Inputs, threads: usize) -> Result<Compartments> {
+        Compartments::load(inputs, threads, false)
+    }
+
+    fn load(inputs: &Inputs, threads: usize, need_organelle: bool) -> Result<Compartments> {
         let path = inputs.genome.as_path();
         let mut assigned: HashMap<&str, String> = HashMap::new();
         for (comp, names) in &inputs.assign {
@@ -210,7 +221,7 @@ impl Compartments {
             return Err(Error::Invalid(format!("{}: no nuclear sequences", path.display())));
         }
         orgs.retain(|_, v| !v.is_empty());
-        if orgs.is_empty() {
+        if orgs.is_empty() && need_organelle {
             return Err(Error::Invalid(format!(
                 "{}: no organelle sequences: no header names one ('organelle: mitochondrion', \
                  'organelle: plastid:chloroplast'); give them with --organelle NAME=FILE or --assign NAME=SEQ",
@@ -238,7 +249,8 @@ impl Compartments {
         if let Some(n) = linear.iter().find(|n| !found_linear.contains(**n)) {
             return Err(Error::Invalid(format!("--linear names {n}, which is not an organelle sequence")));
         }
-        let mut c = Compartments::new(list)?;
+        // the nucleus alone only where no organelle is needed (checked above)
+        let mut c = if list.len() == 1 { Compartments { list, dropped: Vec::new() } } else { Compartments::new(list)? };
         c.dropped = dropped;
         Ok(c)
     }

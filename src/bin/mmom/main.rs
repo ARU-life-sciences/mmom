@@ -28,8 +28,9 @@ struct Cli {
 enum Cmd {
     /// Find the DNA shared between compartments: search, events, tables
     Scan(ScanArgs),
-    /// Add relatives' genomes to a finished scan without searching again: its tables rewritten as
-    /// `scan --relative` would have written them (from the run's state.tsv)
+    /// Add relatives' genomes, or other haplotypes, to a finished scan without searching again: its
+    /// tables rewritten as `scan --relative` (or --haplotype) would have written them (from the
+    /// run's state.tsv)
     Relative(RelativeArgs),
     /// Test a finished scan's joins against the reads without searching again: its tables
     /// rewritten as `scan --kmers` or `scan --reads` would have written them (from the run's
@@ -140,6 +141,12 @@ struct ScanArgs {
     /// relatives.tsv
     #[arg(long = "relative", value_name = "PATH[=MYA]")]
     relatives: Vec<String>,
+    /// Another haplotype of the same individual (a diploid's hap2 beside hap1); repeatable. Its
+    /// organelles are this genome's, so it needs none. A nuclear site empty there gives the
+    /// haplotype direction line (the nucleus received the DNA); rows in relative.tsv and
+    /// relatives.tsv
+    #[arg(long = "haplotype", value_name = "PATH")]
+    haplotypes: Vec<PathBuf>,
     /// Direction: below this percent identity, a stretch that is a gene in both compartments is
     /// ancient homology, not a transfer
     #[arg(long, default_value_t = 90.0)]
@@ -236,8 +243,12 @@ struct RelativeArgs {
     run: PathBuf,
     /// Relatives' genomes, as PATH or PATH=MYA (when the two lineages split, in millions of years).
     /// They join those the run already has; one already there is replaced, so a date can be added
-    #[arg(required = true, value_name = "PATH[=MYA]")]
+    #[arg(required_unless_present = "haplotypes", value_name = "PATH[=MYA]")]
     relatives: Vec<String>,
+    /// Another haplotype of the same individual, as scan --haplotype; repeatable. Joins those the
+    /// run already has
+    #[arg(long = "haplotype", value_name = "PATH")]
+    haplotypes: Vec<PathBuf>,
     /// Write the tables here [default: over the run's own]
     #[arg(short, long, value_name = "DIR")]
     out: Option<PathBuf>,
@@ -387,6 +398,10 @@ struct SimulateArgs {
     /// pieces, no molecule does)
     #[arg(long, default_value_t = 0.1)]
     unread: f64,
+    /// With --reads: also write the nucleus's other haplotypes as assemblies (haplotype2.fa, ...),
+    /// each without the transfers it lacks, for scan --haplotype
+    #[arg(long)]
+    haplotypes: bool,
     /// With --reads and numt+mtpt-isoform: each isoform's depth, as a share of the organelle's
     #[arg(long, default_value_t = 0.25)]
     isoform_depth: f64,
@@ -468,6 +483,9 @@ fn scan(a: &ScanArgs, m: &ArgMatches, saved: Option<&mmom::state::Saved>) -> mmo
     for r in &a.relatives {
         i.relatives.push(mmom::relative::Relative::parse(r)?);
     }
+    for h in &a.haplotypes {
+        i.relatives.push(mmom::relative::Relative::haplotype(h));
+    }
     i.reads = a.reads.reads()?;
     for g in &a.graphs {
         let (n, f) = name_value(g)?;
@@ -544,6 +562,17 @@ fn scan(a: &ScanArgs, m: &ArgMatches, saved: Option<&mmom::state::Saved>) -> mmo
             .filter(|&k| comps.list[events[k].host].is_nuclear() && matches!(c.sites[k].host, mmom::relative::State::Empty | mmom::relative::State::Filled))
             .count();
         let calls = c.sites.iter().filter(|s| matches!(s.call, mmom::relative::Call::ToHost | mmom::relative::Call::ToOther)).count();
+        if c.relative.haplotype {
+            let empty = (0..events.len()).filter(|&k| comps.list[events[k].host].is_nuclear() && c.sites[k].host == mmom::relative::State::Empty).count();
+            step!(
+                "haplotype {}: {settled} of {n} nuclear sites empty or filled, {empty} empty (on this haplotype only); {calls} events called ({:.1} s)",
+                c.relative.name, c.seconds
+            );
+            continue;
+        }
+        if c.organelles.is_empty() {
+            warn!("relative {}: no organelle named in its headers: its nuclear sites date the events, but it directs none", c.relative.name);
+        }
         let step = c.step.map_or("no split found".to_string(), |s| {
             let range = match (s.low, s.high) {
                 (Some(l), Some(h)) => format!("{l:.4}-{h:.4}"),
@@ -984,7 +1013,17 @@ fn relative(a: &RelativeArgs) -> mmom::Result<()> {
         new.retain(|x| x.path != r.path);
         new.push(r);
     }
+    let mut haps: Vec<PathBuf> = Vec::new();
+    for h in &a.haplotypes {
+        let h = absolute(h)?;
+        if !haps.contains(&h) {
+            haps.push(h);
+        }
+    }
     let keep = |o: &str, cwd: &std::path::Path| -> mmom::Result<bool> {
+        if let Some(h) = o.strip_prefix("--haplotype=") {
+            return Ok(!haps.contains(&cwd.join(h)));
+        }
         Ok(match o.strip_prefix("--relative=") {
             Some(r) => {
                 let path = cwd.join(mmom::relative::Relative::parse(r)?.path);
@@ -993,13 +1032,14 @@ fn relative(a: &RelativeArgs) -> mmom::Result<()> {
             None => true,
         })
     };
-    let add: Vec<String> = new
+    let mut add: Vec<String> = new
         .iter()
         .map(|r| match r.split_mya {
             Some(t) => format!("--relative={}={t}", r.path.display()),
             None => format!("--relative={}", r.path.display()),
         })
         .collect();
+    add.extend(haps.iter().map(|h| format!("--haplotype={}", h.display())));
     rerun(&a.run, a.out.as_ref(), a.threads, a.no_provenance, &keep, &add)
 }
 
@@ -1063,6 +1103,9 @@ fn range(s: &str, what: &str) -> mmom::Result<(f64, f64)> {
 }
 
 fn simulate(a: &SimulateArgs) -> mmom::Result<()> {
+    if a.haplotypes && a.reads.is_none() {
+        return Err(mmom::Error::Invalid("--haplotypes needs --reads: the haplotypes are drawn with the reads".into()));
+    }
     use mmom::simulate::{Kind, Plan};
     let i = inputs(&a.input)?;
     let prov = provenance(&a.input, &i);
@@ -1140,6 +1183,11 @@ fn simulate(a: &SimulateArgs) -> mmom::Result<()> {
                 made.set(mmom::simulate::write_reads(w, &comps, &haps, &rp, a.seed)?);
                 Ok(())
             })?;
+            if a.haplotypes {
+                for h in 1..haps.ploidy as usize {
+                    write(&format!("haplotype{}.fa", h + 1), &|w| mmom::simulate::write_haplotype(w, &comps, &haps, h))?;
+                }
+            }
             let (n, bases) = made.get();
             let mut by: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
             for z in &haps.zygosity {
@@ -1171,7 +1219,14 @@ fn simulate(a: &SimulateArgs) -> mmom::Result<()> {
         *counts.entry(p.kind).or_insert(0usize) += 1;
     }
     let counts: Vec<String> = counts.iter().map(|(k, n)| format!("{n} {}", k.name())).collect();
-    let files = if sim.relative.is_some() { "genome.fa, relative.fa" } else { "genome.fa" };
+    let mut files = vec!["genome.fa".to_string()];
+    if sim.relative.is_some() {
+        files.push("relative.fa".into());
+    }
+    if let Some(h) = haps.as_ref().filter(|_| a.haplotypes) {
+        files.extend((2..=h.ploidy).map(|n| format!("haplotype{n}.fa")));
+    }
+    let files = files.join(", ");
     step!("planted {}; wrote {files} and truth.tsv to {}", counts.join(", "), a.out.display());
     Ok(())
 }

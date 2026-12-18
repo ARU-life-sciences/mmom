@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- The haplotype line: `scan --haplotype HAP2.fa` (and `mmom relative RUN --haplotype HAP2.fa`, for
+  a finished scan) compares the run with the other haplotype of the same individual, as ToL
+  releases a diploid's hap2 beside its hap1. A nuclear site empty on the other haplotype is an
+  insertion on this one, so the nucleus received the DNA: a direction line of its own, beside the
+  relative line. The haplotype's organelles are the run's, so its file needs none. It has a row of
+  kind `haplotype` in `relatives.tsv` (a new `kind` column) and its sites in `relative.tsv`. On
+  planted truth (_Arabidopsis_ and carrot, three seeds each) it directs 54 of 267 unresolved
+  transfers and makes none wrong (`bench/haplotype`).
+- A relative's assembly that names no organelle is read (it was refused): its nuclear sites place
+  the split, but it directs nothing, and mmom warns.
+- `simulate --haplotypes` (with `--reads`) writes the nucleus's other haplotypes as assemblies
+  (`haplotype2.fa`, ...), each without the transfers it lacks.
+
 ## 0.4.0 (Tessaria)
 
 - mmat 0.3.0 and mmft 0.9.0. mmat's aligner, which folds each organelle onto itself and compares

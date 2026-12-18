@@ -53,7 +53,7 @@ overlap, the best-scoring one is kept with the set it came from, so a plastid ge
 mitochondrion is marked as the plastid's.
 
 Each event is then given a direction from five lines of evidence, six with a relative's genome
-(`src/direction.rs` has the details). **Genes**: genes of one side's set (tRNAs left out), scored by bits times the share
+and seven with the other haplotype (`src/direction.rs` has the details). **Genes**: genes of one side's set (tRNAs left out), scored by bits times the share
 carried, winning at twice the other's score; a gene of the other end's set within 100 bases of a
 piece counts too. **Extent**: the pieces cover at least 20% of a compartment (`--extent-min`).
 **Mosaic**: the host locus is built from separate places in one other compartment; only for
@@ -66,7 +66,8 @@ least 10 nuclear events (`--copies-min`) share a gene-free stretch of the mitoch
 nucleus gave it; by default only when the assembly has a plastid (plant mitochondria take up
 nuclear DNA; plastids almost never do, animal mitochondria don't; `--copies-in`). **Junction**: a nuclear copy spans the end of a plastid stretch in the mitochondrion, so its
 plastid DNA came through the mitochondrion. **Relative**: a relative's genome has the
-recipient's site empty and the donor's filled (next section). Lines that agree make the grade (one weak, two
+recipient's site empty and the donor's filled (next section). **Haplotype**: the other haplotype
+of the same individual has the nuclear site empty, so the nucleus received the DNA. Lines that agree make the grade (one weak, two
 moderate, three strong); lines that disagree make it conflicting; none, unresolved. When each side
 carries only its own compartment's genes below 90% identity (nuclear 18S rRNA and organelle
 `rrn18`, or `atp1` and `atpA`), the event is `homology`: shared ancestry, not a transfer.
@@ -127,6 +128,28 @@ replaces it, to add its date.
 
 `relatives.tsv` also gives `flank_divergence`, the differences per aligned column of the anchors
 (FastGA's, gaps included), which says how far the relative is but is not on the events' clock.
+
+### The other haplotype
+
+```
+mmom scan GENOME.hap1.fa.gz -o OUT/ --db DIR --haplotype GENOME.hap2.fa.gz
+mmom relative OUT/ --haplotype GENOME.hap2.fa.gz
+```
+
+A diploid's second haplotype, as ToL releases it beside the first, is compared as a relative that
+split no time ago. An insertion on only one haplotype is younger than the two haplotypes' common
+ancestor, so its nuclear site is empty on the other: the nucleus received the DNA. Its organelles
+are this genome's (the cells hold one set), so the haplotype's file needs none, and its organelle
+sites count as filled. A nuclear site empty there is the haplotype line's vote, a line of its own
+beside the relative line; a filled one says nothing, and there is no split to place.
+
+The line reaches the youngest transfers, identical and often carrying no gene, which no other line
+directs. As for a relative, an insertion here can't be told from a loss on the other haplotype, and
+it doesn't vote for a nuclear repeat family's copies (a copy on one haplotype dates that copy, not
+the transfer). `relatives.tsv` gives it a row of kind `haplotype`, and `relative.tsv` its sites.
+
+A relative's assembly that names no organelle (many outside ToL) still places the split from its
+nuclear sites, but directs nothing, as no organelle site is filled; mmom warns.
 
 The design is in [relative.pdf](relative.pdf); the prototype and the checks in `bench/relative/`.
 The results on real pairs are in [validation.md](validation.md#relatives).

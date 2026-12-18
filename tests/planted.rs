@@ -526,3 +526,89 @@ fn a_relative_added_to_a_finished_run_is_as_if_scanned_with_it() {
     let e = String::from_utf8_lossy(&no.stderr);
     assert!(!no.status.success() && e.contains("not the one scanned"), "{e}");
 }
+
+/// A simulated diploid, made once: `genome.fa` (the first haplotype, with the organelles),
+/// `haplotype2.fa` (the second's nucleus, without the transfers it lacks) and `truth.tsv`. Half
+/// the transfers into the nucleus are on the first haplotype only (`reads` 1/2), none in no read.
+fn diploid() -> PathBuf {
+    static PATH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    PATH.get_or_init(|| {
+        let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join("planted").join("diploid");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let mut r = Rng(0xD1_2026);
+        let (mt, pt) = (base.join("mt.fa"), base.join("pt.fa"));
+        fs::write(&mt, [b">mtbig\n".to_vec(), r.seq(150_000), b"\n".to_vec()].concat()).unwrap();
+        fs::write(&pt, [b">ptbig\n".to_vec(), r.seq(100_000), b"\n".to_vec()].concat()).unwrap();
+        let (mt, pt) = (format!("mito={}", mt.display()), format!("plastid={}", pt.display()));
+        #[rustfmt::skip]
+        mmom(&["simulate", genome().to_str().unwrap(), "--organelle", &mt, "--organelle", &pt, "-o", base.to_str().unwrap(),
+            "--kinds", "numt,nupt,mtpt,nuclear-in-mito", "-n", "10", "--length", "300-1500", "--identity", "85-100",
+            "--spacing", "2500", "--seed", "7", "--reads", "2", "--ploidy", "2", "--some-haplotypes", "0.5", "--unread", "0",
+            "--haplotypes", "--no-provenance"]);
+        base
+    })
+    .clone()
+}
+
+#[test]
+fn another_haplotype_directs_the_insertions_on_one() {
+    let base = diploid();
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("planted").join("haplotype");
+    let _ = fs::remove_dir_all(&dir);
+    let (plain, with, added, asrel) = (dir.join("plain"), dir.join("with"), dir.join("added"), dir.join("asrel"));
+    let (genome, hap) = (base.join("genome.fa"), base.join("haplotype2.fa"));
+    let (genome, hap) = (genome.to_str().unwrap(), hap.to_str().unwrap());
+    let out = mmom(&["scan", genome, "--haplotype", hap, "--no-provenance", "-o", with.to_str().unwrap()]);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("haplotype haplotype2: "), "{}", String::from_utf8_lossy(&out.stderr));
+    let truth = rows(&fs::read_to_string(base.join("truth.tsv")).unwrap());
+    let events = rows(&fs::read_to_string(with.join("events.tsv")).unwrap());
+    let rel = rows(&fs::read_to_string(with.join("relative.tsv")).unwrap());
+    assert_eq!(truth.len(), 40);
+    let (mut one, mut directed, mut wrong) = (0, 0, Vec::new());
+    for t in &truth {
+        let ev = found(t, &events);
+        let r = rel.iter().find(|r| r["event"] == ev["event"] && r["relative"] == "haplotype2").unwrap();
+        let voted = ev["evidence"].contains("haplotype haplotype2:");
+        if t["recipient"] == "nuclear" && t["reads"] == "1/2" {
+            one += 1;
+            let want = format!("{}>nuclear", t["donor"]);
+            if r["call"] == want {
+                directed += 1;
+                // with no gene sets, the haplotype line alone gives it its direction
+                assert!(voted && ev["evidence"].contains("nuclear site empty"), "{ev:?}");
+                assert_eq!(ev["class"], t["class"], "{t:?} {ev:?}");
+            } else if r["call"] != "-" {
+                wrong.push(format!("{} {}: {} ({} {})", t["id"], t["kind"], r["call"], r["host_state"], r["other_state"]));
+            }
+        } else {
+            // on both haplotypes, or into an organelle: nothing to say
+            if !matches!(r["call"].as_str(), "older" | "-") || voted {
+                wrong.push(format!("{} {} {}: {} {}", t["id"], t["kind"], t["reads"], r["call"], ev["evidence"]));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+    assert!(one >= 5 && directed * 10 >= one * 8, "{directed} of {one} on one haplotype directed");
+    // its row in relatives.tsv: a haplotype, this genome's organelles, no split
+    let rels = rows(&fs::read_to_string(with.join("relatives.tsv")).unwrap());
+    assert_eq!(rels.len(), 1);
+    let h = &rels[0];
+    assert_eq!((h["kind"].as_str(), h["organelles"].as_str(), h["split_divergence"].as_str()), ("haplotype", "mito,plastid", "-"), "{h:?}");
+    assert!(h["empty"].parse::<usize>().unwrap() >= directed, "{h:?}");
+    // added to a finished run: the same tables as the scan with it
+    mmom(&["scan", genome, "--no-provenance", "-o", plain.to_str().unwrap()]);
+    mmom(&["relative", plain.to_str().unwrap(), "--haplotype", hap, "--no-provenance", "-o", added.to_str().unwrap()]);
+    let (a, w) = (tables(&added), tables(&with));
+    assert_eq!(a.iter().map(|t| &t.0).collect::<Vec<_>>(), w.iter().map(|t| &t.0).collect::<Vec<_>>());
+    for ((name, x), (_, y)) in a.iter().zip(&w) {
+        assert!(x == y, "{name} differs from the scan with the haplotype");
+    }
+    // the same file as a relative: no organelles, so it dates but directs nothing
+    let out = mmom(&["scan", genome, "--relative", hap, "--no-provenance", "-o", asrel.to_str().unwrap()]);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no organelle named in its headers"));
+    let rels = rows(&fs::read_to_string(asrel.join("relatives.tsv")).unwrap());
+    assert_eq!((rels[0]["kind"].as_str(), rels[0]["organelles"].as_str(), rels[0]["to_host"].as_str()), ("relative", "-", "0"), "{rels:?}");
+    let events = rows(&fs::read_to_string(asrel.join("events.tsv")).unwrap());
+    assert!(events.iter().all(|e| !e["evidence"].contains("relative ")), "a relative without organelles voted");
+}

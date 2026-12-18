@@ -29,6 +29,7 @@ mmom scan genome.fa.gz -o out/ --db sets/viridiplantae \
     --kmers reads.ktab --relative maple.fa.gz=12             # + read support, and a relative split 12 Mya
 mmom reads out/ --kmers reads.ktab --reads hifi.fq.gz --span # add reads to a finished scan
 mmom relative out/ maple.fa.gz=12                            # add a relative to a finished scan
+mmom relative out/ --haplotype genome.hap2.fa.gz             # add the second haplotype (ToL's hap2)
 ```
 
 Organelles are found by their headers, as INSDC and ToL releases write them (`organelle:
@@ -40,7 +41,7 @@ listed with `--linear`.
 |---|---|
 | `scan` | the search, events, genes, directions and tables; with `--kmers`/`--reads`, `--relative` and `--graph`, also read support, relatives and organelle graphs |
 | `check` | shows the compartments mmom finds in an assembly, without searching |
-| `relative` | adds relatives' genomes to a finished scan, without searching again |
+| `relative` | adds relatives' genomes, or the other haplotype, to a finished scan, without searching again |
 | `reads` | tests a finished scan's joins against a k-mer table or reads, without searching again |
 | `graph` | reads an organelle's assembly graph against its assembled sequence and the reads, with no nuclear assembly |
 | `simulate` | plants transfers at known places, with truth and optional reads, for measuring mmom |
@@ -53,9 +54,9 @@ A scan:
    repeats (the plastid's inverted repeat) are folded onto one copy first.
 3. **Genes.** Each side's genes are called with the gene sets (DNA profile HMMs), which tell
    ancient homology from transfer.
-4. **Direction.** Each event's donor comes from up to six lines of evidence: genes, extent,
-   mosaic, copies, junction and a relative's genome. It is graded weak, moderate or strong, or
-   conflicting, or unresolved.
+4. **Direction.** Each event's donor comes from up to seven lines of evidence: genes, extent,
+   mosaic, copies, junction, a relative's genome and the other haplotype. It is graded weak,
+   moderate or strong, or conflicting, or unresolved.
 5. **Age.** Each event's divergence gives its age, with `--rate` or a dated relative.
 6. **Reads** (optional). The k-mers across each join, and reads crossing each stretch, show
    whether it is real and on how many haplotypes. Nothing is mapped.
@@ -92,7 +93,7 @@ provenance line (`--no-provenance` leaves it out). The main tables:
 | `summary.tsv` | pair of compartments: events each way, alignments, bases |
 | `ages.tsv` | class and divergence bin: events, the bin in years and, with relatives, in splits |
 | `junctions.tsv`, `spans.tsv`, `reads.tsv` | with reads: each join's and stretch's call and haplotypes, and the depths and ploidy used |
-| `relative.tsv`, `relatives.tsv` | with `--relative`: each event's site in the relative, and each relative's split and implied rate |
+| `relative.tsv`, `relatives.tsv` | with `--relative` or `--haplotype`: each event's site in the relative or haplotype, and each relative's split and implied rate |
 | `chains.tsv`, `graph.tsv`, `links.tsv`, `sidepaths.tsv` | with `--graph` or `--chains`: joins inside events, and the organelle graph |
 | `state.tsv` | not a table: what `mmom relative` and `mmom reads` need to add to a finished scan |
 

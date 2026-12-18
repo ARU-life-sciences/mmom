@@ -737,7 +737,9 @@ pub fn relative(w: &mut dyn Write, c: &Compartments, evs: &[Event], rel: &[crate
     Ok(())
 }
 
-/// `relatives.tsv`: one row per relative: its file, the split's date if
+/// `relatives.tsv`: one row per relative: its kind (`relative`, or
+/// `haplotype` for another haplotype of this individual, which shares this
+/// genome's organelles and has no split), its file, the split's date if
 /// given, the organelles compared, nuclear bases aligned (the windows around
 /// events), how many nuclear events' sites are in each state, the calls
 /// (`to_host`: the host received the DNA after the split; `to_other`: the
@@ -750,7 +752,7 @@ pub fn relatives(w: &mut dyn Write, c: &Compartments, evs: &[Event], rel: &[crat
     use crate::relative::{Call, State};
     writeln!(
         w,
-        "relative\tpath\tsplit_mya\torganelles\twindow_bp\tnuclear_events\tfilled\tempty\tdiverged\tunclear\tone\tnone\t\
+        "relative\tkind\tpath\tsplit_mya\torganelles\twindow_bp\tnuclear_events\tfilled\tempty\tdiverged\tunclear\tone\tnone\t\
          to_host\tto_other\tolder\tflank_divergence\tsplit_divergence\tsplit_low\tsplit_high\tsplit_events\timplied_rate"
     )?;
     let opt = |x: Option<f64>, f: &dyn Fn(f64) -> String| x.map_or("-".to_string(), f);
@@ -762,8 +764,9 @@ pub fn relatives(w: &mut dyn Write, c: &Compartments, evs: &[Event], rel: &[crat
         let st = r.step;
         writeln!(
             w,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             r.relative.name,
+            r.relative.kind(),
             r.relative.path.display(),
             opt(r.relative.split_mya, &|t| format!("{t}")),
             if orgs.is_empty() { "-".to_string() } else { orgs.join(",") },

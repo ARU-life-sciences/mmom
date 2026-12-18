@@ -69,6 +69,24 @@
 //! divergence `K` is `K / K*` splits old, and with the split's date `T`
 //! about `T K / K*` years: the relative's implied rate, `K* / T`, stands in
 //! for [`Options::rate`](crate::Options::rate) when that isn't given.
+//!
+//! A relative's assembly that names no organelle still dates the events: its
+//! nuclear sites place the split. With no organelle site filled, it directs
+//! none.
+//!
+//! ## Another haplotype
+//!
+//! Another haplotype of the same individual ([`Relative::haplotype`]: a
+//! diploid's second, as ToL releases it beside the first) is compared the
+//! same way, as a relative that split no time ago, with three differences.
+//! Its organelles are this genome's, as the cells hold one set, so an
+//! organelle site counts as filled and its file needs none (ToL puts them
+//! in the first haplotype only). There is no split to place. And it is a
+//! line of its own, *haplotype*, beside the relative line: a nuclear site
+//! empty on the other haplotype is an insertion on this one, so the nucleus
+//! received the DNA; a filled one says nothing. As for a relative, an
+//! insertion here can't be told from a loss there, and a nuclear repeat
+//! family's copies are left out.
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -96,7 +114,7 @@ pub const SHARED: usize = 10;
 const K: usize = 16;
 
 /// A relative's genome, as given: `PATH`, or `PATH=MYA` with the split's
-/// date in millions of years.
+/// date in millions of years; or another haplotype of this individual.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct Relative {
@@ -106,6 +124,10 @@ pub struct Relative {
     pub path: PathBuf,
     /// When the two lineages split, in millions of years, if known.
     pub split_mya: Option<f64>,
+    /// Another haplotype of this individual, not a relative (see the module
+    /// notes): its organelles are this genome's, and it votes on the
+    /// haplotype line.
+    pub haplotype: bool,
 }
 
 impl Relative {
@@ -118,13 +140,24 @@ impl Relative {
             },
             None => (spec, None),
         };
-        Ok(Relative { name: name_of(Path::new(path)), path: path.into(), split_mya: mya })
+        Ok(Relative { name: name_of(Path::new(path)), path: path.into(), split_mya: mya, haplotype: false })
     }
 
     /// A relative at `path`, split at `split_mya` million years if known.
     pub fn new(path: impl Into<PathBuf>, split_mya: Option<f64>) -> Relative {
         let path = path.into();
-        Relative { name: name_of(&path), path, split_mya }
+        Relative { name: name_of(&path), path, split_mya, haplotype: false }
+    }
+
+    /// Another haplotype of this individual, at `path`.
+    pub fn haplotype(path: impl Into<PathBuf>) -> Relative {
+        let path = path.into();
+        Relative { name: name_of(&path), path, split_mya: None, haplotype: true }
+    }
+
+    /// What it is, in the tables: `relative` or `haplotype`.
+    pub fn kind(&self) -> &'static str {
+        if self.haplotype { "haplotype" } else { "relative" }
     }
 }
 
@@ -256,7 +289,8 @@ impl Compared {
     /// events whose nucleus received the DNA (see the module notes): run it
     /// once the events have their directions.
     pub fn fit(&mut self, comps: &Compartments, events: &[Event]) {
-        self.step = step(comps, events, &self.sites);
+        // another haplotype has no split to place
+        self.step = if self.relative.haplotype { None } else { step(comps, events, &self.sites) };
     }
 
     /// Substitutions per site per year that the split implies (`K* / T`), when dated.
@@ -493,7 +527,9 @@ fn site(comps: &Compartments, comp: usize, seq: usize, start: u64, end: u64) -> 
 /// each event's sites their states.
 pub fn compare(comps: &Compartments, matches: &[Match], events: &[Event], relative: &Relative, opts: &Options) -> Result<Compared> {
     let t0 = Instant::now();
-    let rel = Compartments::read(&Inputs::new(&relative.path), opts.threads)?;
+    let rel = Compartments::read_other(&Inputs::new(&relative.path), opts.threads)?;
+    // another haplotype shares this genome's organelles: their sites are filled
+    let shared = |comp: usize| relative.haplotype && !comps.list[comp].is_nuclear();
     let mut ao = AlignOptions::default();
     ao.threads = opts.threads;
     let mut index = Index::default();
@@ -527,9 +563,13 @@ pub fn compare(comps: &Compartments, matches: &[Match], events: &[Event], relati
             })?;
         }
     }
-    // each organelle with the relative's of the same name
+    // each organelle with the relative's of the same name (another haplotype's are these)
     let mut organelles = Vec::new();
     for (c, comp) in comps.list.iter().enumerate().filter(|(_, x)| !x.is_nuclear()) {
+        if relative.haplotype {
+            organelles.push(c);
+            continue;
+        }
         let Some(rc) = rel.find(&comp.name) else { continue };
         partner.insert(c, rc);
         organelles.push(c);
@@ -556,7 +596,7 @@ pub fn compare(comps: &Compartments, matches: &[Match], events: &[Event], relati
         .iter()
         .map(|e| {
             let (hs, ht) = site(comps, e.host, e.seq, e.start, e.end);
-            let (host, dv) = index.state(e.host, e.seq, hs, ht, holds(e.host, e.seq, hs, ht));
+            let (host, dv) = if shared(e.host) { (State::Filled, None) } else { index.state(e.host, e.seq, hs, ht, holds(e.host, e.seq, hs, ht)) };
             if comps.list[e.host].is_nuclear() {
                 anchors.extend(dv);
             }
@@ -573,6 +613,9 @@ pub fn compare(comps: &Compartments, matches: &[Match], events: &[Event], relati
             let tested: Vec<(usize, State)> = largest
                 .iter()
                 .map(|m| {
+                    if shared(m.a.comp) {
+                        return (m.a.comp, State::Filled);
+                    }
                     let (os, ot) = site(comps, m.a.comp, m.a.seq, m.a.start, m.a.end);
                     (m.a.comp, index.state(m.a.comp, m.a.seq, os, ot, holds(m.a.comp, m.a.seq, os, ot)).0)
                 })
@@ -587,8 +630,9 @@ pub fn compare(comps: &Compartments, matches: &[Match], events: &[Event], relati
 }
 
 /// The relative line's votes for each event, one per relative that makes a
-/// call either way (see the module notes for the events left out, which
-/// [`crate::direction`] drops).
+/// call either way, and the haplotype line's, one per other haplotype (see
+/// the module notes for the events left out, which [`crate::direction`]
+/// drops).
 pub fn votes(comps: &Compartments, events: &[Event], compared: &[Compared]) -> Vec<Vec<Vote>> {
     events
         .iter()
@@ -603,6 +647,12 @@ pub fn votes(comps: &Compartments, events: &[Event], compared: &[Compared]) -> V
                         Call::ToOther => true,
                         _ => return None,
                     };
+                    if c.relative.haplotype {
+                        // the organelle side is this genome's own: only the nuclear site says anything
+                        let nuclear = if host_donor { s.other_comp } else { e.host };
+                        let detail = format!("haplotype {}: {} site empty", c.relative.name, comps.list[nuclear].name);
+                        return Some(Vote { line: Line::Haplotype, host_donor, detail });
+                    }
                     let detail = format!(
                         "relative {}: {} site {}, {} site {}",
                         c.relative.name,
