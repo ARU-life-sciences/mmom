@@ -40,3 +40,40 @@ transfers are in no read.
 
 No transfer on both haplotypes or into an organelle changed outcome, and none was made wrong. The
 line directs 54 of the 267 unresolved transfers.
+`results/planted.tsv` has every group and move.
+
+## ToL hap1/hap2 pairs (2026-12-18)
+
+The 16 pilot genomes (`../reads/ploidy.tsv`) that ToL also released as a second haplotype, each
+scanned as hap1 (`--db` the Viridiplantae set, the swan's Chordata; one thread) and then given its
+hap2 with `run.sh`. Ranunculus and Deschampsia, whose haplotype step ran past three hours on one
+thread, had it rerun alone on three (`mmom relative plain/ --haplotype HAP2 -t 3`). There is no
+truth here: `agree` counts events the other lines had directed where the haplotype line names the
+nucleus as recipient too. `results/pairs.tsv` has every column.
+
+| Genome | Nuclear events | Empty on hap2 | Votes | Unresolved directed | Agree / directed | Haplotype step |
+|---|---|---|---|---|---|---|
+| _Acer pseudoplatanus_ (drAcePsed1) | 5,082 | 155 | 117 | 59 | 58 / 58 | 34 min |
+| _Betula pubescens_ (dhBetPube1) | 3,523 | 99 | 76 | 51 | 25 / 25 | 7 min |
+| _Cardamine pratensis_ (ddCarPrat1) | 3,050 | 68 | 45 | 26 | 19 / 19 | 3 min |
+| _Daucus carota_ (drDauCaro2) | 2,822 | 158 | 143 | 57 | 86 / 86 | 13 min |
+| _Deschampsia cespitosa_ (lpDesCesp1) | 16,658 | 672 | 294 | 159 | 135 / 135 | 47 min (3 cores) |
+| _Hypericum perforatum_ (ddHypPerf1) | 1,792 | 99 | 99 | 44 | 55 / 55 | 5 min |
+| _Malva sylvestris_ (ddMalSylv1) | 3,033 | 13 | 11 | 5 | 6 / 6 | 3 min |
+| _Phleum pratense_ (lpPhlPrat1) | 8,336 | 287 | 224 | 148 | 76 / 76 | 14 min |
+| _Ranunculus repens_ (dmRanRepe1) | 19,394 | 980 | 467 | 307 | 160 / 160 | 166 min (3 cores) |
+| _Rhinanthus minor_ (daRhiMino1) | 4,049 | 22 | 21 | 14 | 7 / 7 | 19 min |
+| _Rosa canina_ (drRosCani1) | 12,550 | 926 | 253 | 120 | 133 / 133 | 17 min |
+| _Rumex acetosella_ (dcRumAceo1) | 7,131 | 280 | 225 | 68 | 157 / 157 | 2 min |
+| _Salix alba_ (ddSalAlba3) | 3,461 | 318 | 284 | 208 | 76 / 76 | 3 min |
+| _Senecio vulgaris_ (daSenVulg1) | 4,374 | 10 | 0 | 0 | 0 / 0 | 14 min |
+| _Solanum nigrum_ (daSolNigr1) | 25,562 | 52 | 13 | 6 | 7 / 7 | 43 min |
+| _Cygnus olor_ (bCygOlo2) | 8 | 0 | 0 | 0 | 0 / 0 | 7 min |
+| All | 120,825 | 4,139 | 2,272 | 1,272 | 1,000 / 1,000 | |
+
+The line directs 1,272 of the 22,286 unresolved events (5.7%), 845 of them NUMTs and 404 NUPTs, and
+raises the grade of 998 of the 1,000 directed events it votes on; it never contradicts the other
+lines. 1,867 empty sites cast no vote because the event is a copy in a nuclear repeat family (673
+in _Rosa_, 513 in _Ranunculus_). The step's time grows with the events (one 20 kb window each) and
+the size of hap2: _Ranunculus_, 19,394 events against 8.6 Gb, took 8.2 CPU hours against 29 minutes
+for its scan; give multi-gigabase genomes several threads.
