@@ -405,23 +405,8 @@ dependencies = [
  "anyhow",
  "flate2",
  "libc",
- "mmft 0.9.0",
+ "mmft",
  "thiserror",
-]
-
-[[package]]
-name = "mmft"
-version = "0.7.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e223b194778e91bff0745dcd6aa09a5b85876b845726145c6a0ac7ed9c3f36bb"
-dependencies = [
- "anyhow",
- "flate2",
- "itoa",
- "libdeflater",
- "memchr",
- "memmap2",
- "zstd",
 ]
 
 [[package]]
@@ -442,13 +427,13 @@ dependencies = [
 
 [[package]]
 name = "mmhm"
-version = "0.1.2"
+version = "0.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "73808222e8fe5efaafce79d7f5adc837b4ac2e651694ac3197a483e7f93a68a1"
+checksum = "f9e098a07d5ba0cc155b08c91f0acbab7aff3283ecbfe26c5dc769853b7b7b44"
 dependencies = [
  "memchr",
  "mm-io",
- "mmft 0.7.1",
+ "mmft",
  "rayon",
  "xxhash-rust",
 ]
@@ -462,7 +447,7 @@ dependencies = [
  "anyhow",
  "libc",
  "memmap2",
- "mmft 0.9.0",
+ "mmft",
  "mmst",
  "rayon",
  "thiserror",
@@ -470,14 +455,14 @@ dependencies = [
 
 [[package]]
 name = "mmom"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "clap",
  "gfatk",
  "mm-io",
  "mmat",
- "mmft 0.9.0",
+ "mmft",
  "mmhm",
  "mmkt",
  "rayon",

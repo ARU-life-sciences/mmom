@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 (Tessaria)
 
 - mmat 0.3.0 and mmft 0.9.0. mmat's aligner, which folds each organelle onto itself and compares
   a run with a relative, is now FastGA 1.5.2 with FastGA's bugs fixed. Set beside 0.3.1 on 36 runs
@@ -21,13 +21,15 @@
     45 sites with neither flank (640), 504 settled (404). The relative's calls agree with the other
     lines of direction as often as before (248 of 278 and 110 of 122, against 270 of 299 and 101
     of 110), and the split's divergence moves from 0.0434 to 0.0441 and from 0.2464 to 0.2487.
-- mmkt 0.6.0, built on mmst 0.3.1 and mmft 0.9.0, so the build no longer holds mmft 0.8.0 (it
-  holds 0.7.1, for mmhm, and 0.9.0). mmkt hands the reads of a BAM file over in batches of about
-  128 KB of compressed BAM, where it was about 4 MB; its API is unchanged. Set beside the build
-  before it, every table is byte for byte the same (453 tables): `reads` from _Arabidopsis_'s
-  HiFi BAM (11.1 GB) on 1 and 4 threads, `reads --span`, a planted scan with `--span`, and the 36
-  runs of `bench/deps`. The BAM takes as long to read on 4 threads (92 s) in 493 MB of memory,
-  where it took 854-863 MB; scan times don't change.
+- mmkt 0.6.0, built on mmst 0.3.1 and mmft 0.9.0. mmkt hands the reads of a BAM file over in
+  batches of about 128 KB of compressed BAM, where it was about 4 MB; its API is unchanged. Set
+  beside the build before it, every table is byte for byte the same (453 tables): `reads` from
+  _Arabidopsis_'s HiFi BAM (11.1 GB) on 1 and 4 threads, `reads --span`, a planted scan with
+  `--span`, and the 36 runs of `bench/deps`. The BAM takes as long to read on 4 threads (92 s) in
+  493 MB of memory, where it took 854-863 MB; scan times don't change.
+- mmhm 0.1.3, on mmft 0.9.0 and mm-io 0.2.1, so the build holds one copy of mmft (0.9.0), where
+  0.3.1's held 0.7.1 and 0.8.0. Every table of the 36 runs of `bench/deps` is byte for byte the
+  same as with mmhm 0.1.2, and scan times don't change.
 
 ## 0.3.1 (Steptorhamphus)
 
