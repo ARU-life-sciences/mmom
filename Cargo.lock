@@ -427,9 +427,9 @@ dependencies = [
 
 [[package]]
 name = "mmhm"
-version = "0.1.3"
+version = "0.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f9e098a07d5ba0cc155b08c91f0acbab7aff3283ecbfe26c5dc769853b7b7b44"
+checksum = "5cb93b2ff0d04bae26582833bc7a71bee2f5f2941c4b5b0e55189e7759e8c108"
 dependencies = [
  "memchr",
  "mm-io",
@@ -455,7 +455,7 @@ dependencies = [
 
 [[package]]
 name = "mmom"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "clap",

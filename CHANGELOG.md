@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 (Austrobarbula)
 
 - The haplotype line: `scan --haplotype HAP2.fa` (and `mmom relative RUN --haplotype HAP2.fa`, for
   a finished scan) compares the run with the other haplotype of the same individual, as ToL
@@ -9,11 +9,17 @@
   relative line. The haplotype's organelles are the run's, so its file needs none. It has a row of
   kind `haplotype` in `relatives.tsv` (a new `kind` column) and its sites in `relative.tsv`. On
   planted truth (_Arabidopsis_ and carrot, three seeds each) it directs 54 of 267 unresolved
-  transfers and makes none wrong (`bench/haplotype`).
+  transfers and makes none wrong (`bench/haplotype`). On 16 ToL hap1/hap2 pairs it directs 1,272
+  of 22,286 unresolved events (5.7%) and never contradicts the other lines: it agrees with all
+  1,000 directed events it votes on.
 - A relative's assembly that names no organelle is read (it was refused): its nuclear sites place
   the split, but it directs nothing, and mmom warns.
 - `simulate --haplotypes` (with `--reads`) writes the nucleus's other haplotypes as assemblies
   (`haplotype2.fa`, ...), each without the transfers it lacks.
+- `bench/relative`: carrot against ten relatives at increasing distance. Relatives in carrot's
+  subfamily direct 54 to 78 of its 628 unresolved events each, relatives outside its order 0 or 1;
+  six to ten together direct 164 (26%), and with carrot's other haplotype 209 (33%).
+- mmhm 0.1.4: its change is to `cmsearch` and `cmscan`, which mmom doesn't call.
 
 ## 0.4.0 (Tessaria)
 
