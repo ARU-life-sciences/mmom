@@ -31,14 +31,17 @@ The genomes are `tolasm`'s: the latest assembly of every ToL species.
 - **Resources:** memory is about 0.5 GB, plus 0.45 GB per Gb of nucleus (twice that with a hap2),
   plus the k-mer table's pages that lookups read (it is memory-mapped): 0.3 GB per GB of table,
   at most 12 GB. That is asked for with half as much again plus 2 GB, in steps of 8 GB. Cores and
-  hours come from the nucleus:
+  hours come from the nucleus, set from the pilot:
 
-| Nucleus | Cores (with hap2) | Hours |
-|---|---|---|
-| under 2 Gb | 1 | 12 |
-| 2 to 5 Gb | 1 (2) | 12 |
-| 5 to 20 Gb | 2 (4) | 48 |
-| 20 Gb and over | 8 | 168 |
+| Nucleus | Cores (with hap2) | Hours | Pilot |
+|---|---|---|---|
+| under 2 Gb | 1 | 12 | 32 genomes: median 5 min, at most 19; peak at most 73% of the memory asked |
+| 2 to 5 Gb | 1 (2) | 12 | 6: median 12 min, at most 23 |
+| 5 Gb and over | 2 | 48 | 10: 0.7 to 7.9 h (_Viscum album_, 94 Gb), at most 3 cores in use |
+
+  Over 5 Gb the time goes to the haplotype step (4.5 h for _Anchusa arvensis_) and the reads step
+  (7.3 h for _Viscum_), which use one core. _Anchusa_ (14.9 Gb) peaked at 69 GB, over twice the
+  estimate; `MEMX=2` resubmits such genomes.
 
 Species are skipped when neither the assembly nor the database has an organelle, or when there is
 no assembly report, chromosome list or lengths file to read.

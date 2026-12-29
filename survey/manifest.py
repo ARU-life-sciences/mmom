@@ -120,8 +120,11 @@ def resources(nuclear_mb, hap2, kmers_gb):
     grow with the junctions tested and the table's size bounds them (trial: 102 junctions and a
     5.5 GB table, 1.4 GB in all; 11,472 junctions and 18 GB, 5.9 GB). Taken as 0.3 GB per GB of
     table up to 12 GB, then asked for half as much again plus 2 GB, in steps of 8. Threads and
-    hours from the nucleus: the haplotype step took 8 CPU hours on 9 Gb. To be set again from the
-    pilot."""
+    hours from the pilot (48 genomes): under 5 Gb the median scan took 5 minutes, at most 23;
+    over 5 Gb its time goes to the haplotype and reads steps, which use one core (at most 3 of
+    4 in use; Viscum album, 94 Gb, 7.9 h), so those get 2 cores and 48 h, the long queue.
+    Anchusa arvensis (14.9 Gb) peaked at 69 GB, over twice this estimate: submit.sh MEMX=2 is
+    for such genomes."""
     gb = nuclear_mb / 1000
     peak = 0.5 + gb * (0.9 if hap2 else 0.45) + min(0.3 * kmers_gb, 12)
     mem = max(8, -(-(1.5 * peak + 2) // 8) * 8)
@@ -129,9 +132,7 @@ def resources(nuclear_mb, hap2, kmers_gb):
         return 1, int(mem), 12
     if gb < 5:
         return (2 if hap2 else 1), int(mem), 12
-    if gb < 20:
-        return (4 if hap2 else 2), int(mem), 48
-    return 8, int(mem), 168
+    return 2, int(mem), 48
 
 
 def table_gb(ktab):
