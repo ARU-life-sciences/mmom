@@ -122,6 +122,10 @@ struct ScanArgs {
     /// none of the organelle's genes) says the nucleus is the donor
     #[arg(long, default_value_t = 10)]
     copies_min: usize,
+    /// Direction: the copies line also needs at least this many times the organelle's background
+    /// (the median nuclear events over its bases; large plant nuclei hold many NUMT copies); 0 is off
+    #[arg(long, default_value_t = 5.0)]
+    copies_background: f64,
     /// Direction: the organelles the copies line may find nuclear DNA in, comma-separated, or
     /// `none`; `auto` is the mitochondrion when the assembly has a plastid (plants), else none
     #[arg(long, default_value = "auto")]
@@ -502,6 +506,7 @@ fn scan(a: &ScanArgs, m: &ArgMatches, saved: Option<&mmom::state::Saved>) -> mmo
     opts.gene_evalue = a.gene_evalue;
     opts.extent_min = a.extent_min;
     opts.copies_min = a.copies_min;
+    opts.copies_background = a.copies_background;
     let scope = |s: &str| match s {
         "auto" => None,
         "none" => Some(Vec::new()),

@@ -39,13 +39,19 @@
 //!   (tRNAs aside), so is no organelle DNA: a NUMT the nucleus copied many
 //!   times keeps its mosaic.
 //! - **Copies.** On the nucleus, a stretch of an organelle shared by at least
-//!   [`Options::copies_min`] nuclear events and carrying none of the
-//!   organelle's genes: a nuclear repeat family, of which the organelle has
-//!   one copy, so the nucleus gave it to that organelle. Only for the
-//!   organelles in [`Options::copies_in`]: by default the mitochondrion of
-//!   an assembly with a plastid. Elsewhere such a stretch is more likely
-//!   organelle DNA copied within the nucleus after it arrived (plastids
-//!   almost never take up nuclear DNA, animal mitochondria don't).
+//!   [`Options::copies_min`] nuclear events, and by at least
+//!   [`Options::copies_background`] times the organelle's background (the
+//!   median, over its folded bases, of the nuclear events covering a base),
+//!   and carrying none of the organelle's genes: a nuclear repeat family, of
+//!   which the organelle has one copy, so the nucleus gave it to that
+//!   organelle. A large plant nucleus can hold tens of copies of most of its
+//!   mitochondrion (NUMTs copied with its repeats), so there every stretch is
+//!   shared by `copies_min` events, NUMTs' too; only a stretch shared far
+//!   beyond that background is a repeat family. Only for the organelles in
+//!   [`Options::copies_in`]: by default the mitochondrion of an assembly with
+//!   a plastid. Elsewhere such a stretch is more likely organelle DNA copied
+//!   within the nucleus after it arrived (plastids almost never take up
+//!   nuclear DNA, animal mitochondria don't).
 //! - **Junction.** A nuclear event whose mitochondrial piece spans the end of
 //!   a plastid stretch in the mitochondrion (an event of the mitochondrion
 //!   with the plastid) by at least [`Options::min_len`]/2 bases each side: it
@@ -370,8 +376,8 @@ pub fn assign(comps: &Compartments, folds: &Folds, matches: &[Match], genes: &[G
 
 /// [`assign`], with more votes for each event (as `events`; empty for none):
 /// the relative and haplotype lines' ([`crate::relative::votes`]). They are dropped for an
-/// event whose organelle stretch at least [`Options::copies_min`] nuclear
-/// events share, where the copies line speaks: each nuclear copy's site
+/// event whose organelle stretch enough nuclear events share for the copies line to speak
+/// ([`Options::copies_min`], [`Options::copies_background`]): each nuclear copy's site
 /// dates that copy, not the transfer.
 pub fn assign_with(comps: &Compartments, folds: &Folds, matches: &[Match], genes: &[Gene], events: &mut [Event], extra: &[Vec<Vote>], opts: &Options) {
     assign_full(comps, folds, matches, genes, events, extra, &[], opts);
@@ -407,7 +413,7 @@ pub fn assign_full(
     }
     let gene: Vec<(Option<Vote>, Option<String>)> = events.iter().map(|e| gene_vote(comps, genes, e, opts)).collect();
     let homology: Vec<bool> = gene.iter().map(|g| g.1.is_some()).collect();
-    let (copies, shared) = copies(comps, folds, matches, genes, events, opts);
+    let Copies { events: copies, shared, limits } = copies(comps, folds, matches, genes, events, opts);
     // events between organelles first: the nuclear events' junctions and routes rest on them
     for nuclear in [false, true] {
         let (junctions, held) = if nuclear {
@@ -424,11 +430,11 @@ pub fn assign_full(
                 votes.extend(gene[n].0.clone());
                 votes.extend(extent_vote(comps, folds, e, opts));
                 votes.extend(mosaic_vote(comps, matches, e, &shared, opts));
-                votes.extend(copies_vote(comps, genes, e, copies[n], opts));
+                votes.extend(copies_vote(comps, genes, e, copies[n], &limits));
                 if let Some((_, detail, _)) = &junctions[n] {
                     votes.push(Vote { line: Line::Junction, host_donor: false, detail: detail.clone() });
                 }
-                if copies[n].is_none_or(|(k, _)| k < opts.copies_min) {
+                if copies[n].is_none_or(|(k, c)| k < limits[c].min) {
                     votes.extend(extra.get(n).into_iter().flatten().cloned());
                 }
                 let d = match &gene[n].1 {
@@ -678,16 +684,18 @@ pub fn copies_scope(comps: &Compartments, opts: &Options) -> Vec<usize> {
 /// Per event on the nucleus: the most nuclear events (itself included) that
 /// share one of its pieces' stretches of an organelle in the copies line's
 /// scope, each covering at least half of it (on the folded organelle), and
-/// that organelle; `None` for other events. And per alignment, the most
+/// that organelle; `None` for other events. Per alignment, the most
 /// nuclear events sharing its stretch so (for the mosaic line, which leaves
 /// a repeat family's places out): in the copies line's organelles, and in
 /// the others where the stretch carries under [`Options::min_len`] bases of
 /// the organelle's own genes (tRNAs aside), so is no organelle DNA (nuclear DNA in an animal's
 /// mitochondrion), while a NUMT or NUPT the nucleus copied many times keeps
 /// its mosaic (shared by at most `copies_min` there, else 0 where not counted).
-fn copies(comps: &Compartments, folds: &Folds, matches: &[Match], genes: &[Gene], events: &[Event], opts: &Options) -> (Vec<Option<(usize, usize)>>, Vec<usize>) {
+/// And per compartment, the copies line's [`Limit`] there.
+fn copies(comps: &Compartments, folds: &Folds, matches: &[Match], genes: &[Gene], events: &[Event], opts: &Options) -> Copies {
     let mut out: Vec<Option<(usize, usize)>> = vec![None; events.len()];
     let mut shared = vec![0usize; matches.len()];
+    let mut limits = vec![Limit { background: 0, min: opts.copies_min }; comps.list.len()];
     let scope = copies_scope(comps, opts);
     for c in (0..comps.list.len()).filter(|&c| !comps.list[c].is_nuclear()) {
         let in_scope = scope.contains(&c);
@@ -707,6 +715,11 @@ fn copies(comps: &Compartments, folds: &Folds, matches: &[Match], genes: &[Gene]
             }
         }
         items.sort_by_key(|(p, n, i)| (*p, *n, *i));
+        if in_scope {
+            let background = background(&items, folds.folded_len(c));
+            let scaled = (opts.copies_background.max(0.0) * background as f64).ceil() as usize;
+            limits[c] = Limit { background, min: opts.copies_min.max(scaled) };
+        }
         let longest = items.iter().map(|(p, _, _)| p.len()).max().unwrap_or(0);
         // outside the copies line only the mosaic line asks, and only whether a place has
         // `copies_min` sharers: counting all of them is quadratic where a nuclear repeat family
@@ -742,15 +755,89 @@ fn copies(comps: &Compartments, folds: &Folds, matches: &[Match], genes: &[Gene]
             }
         }
     }
-    (out, shared)
+    Copies { events: out, shared, limits }
 }
 
-fn copies_vote(comps: &Compartments, genes: &[Gene], e: &Event, copies: Option<(usize, usize)>, opts: &Options) -> Option<Vote> {
+/// What [`copies`] finds: per event, the most nuclear events sharing a stretch and the
+/// organelle; per alignment, the most sharing its stretch; per compartment, the [`Limit`].
+struct Copies {
+    events: Vec<Option<(usize, usize)>>,
+    shared: Vec<usize>,
+    limits: Vec<Limit>,
+}
+
+/// The copies line on one organelle: the nucleus's `background` of copies of
+/// it (the median, over its folded bases, of the nuclear events covering a
+/// base), and the nuclear events that must share a stretch of it, `min`:
+/// [`Options::copies_min`], or [`Options::copies_background`] times the
+/// background if more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Limit {
+    background: usize,
+    min: usize,
+}
+
+/// The median, over an organelle's `folded_len` folded bases, of the nuclear
+/// events covering a base (each event once, however many of its pieces lie
+/// there), from the events' folded places on it as [`copies`] gathers them.
+fn background(items: &[(Place, usize, usize)], folded_len: u64) -> usize {
+    if folded_len == 0 {
+        return 0;
+    }
+    // each event's places merged, then where its cover starts and ends
+    let mut by_event: Vec<(usize, Place)> = items.iter().map(|&(p, n, _)| (n, p)).collect();
+    by_event.sort_unstable();
+    let mut edges: Vec<(usize, u64, i64)> = Vec::with_capacity(2 * by_event.len());
+    let mut cur: Option<(usize, Place)> = None;
+    for &(n, p) in &by_event {
+        match &mut cur {
+            Some((m, q)) if *m == n && q.seq == p.seq && p.start <= q.end => q.end = q.end.max(p.end),
+            _ => {
+                if let Some((_, q)) = cur {
+                    edges.extend([(q.seq, q.start, 1), (q.seq, q.end, -1)]);
+                }
+                cur = Some((n, p));
+            }
+        }
+    }
+    if let Some((_, q)) = cur {
+        edges.extend([(q.seq, q.start, 1), (q.seq, q.end, -1)]);
+    }
+    edges.sort_unstable();
+    // bases at each depth above 0
+    let mut at: std::collections::BTreeMap<usize, u64> = std::collections::BTreeMap::new();
+    let (mut depth, mut last) = (0i64, (usize::MAX, 0u64));
+    for (seq, pos, d) in edges {
+        if depth > 0 && seq == last.0 && pos > last.1 {
+            *at.entry(depth as usize).or_default() += pos - last.1;
+        }
+        depth += d;
+        last = (seq, pos);
+    }
+    let mut seen = folded_len.saturating_sub(at.values().sum());
+    if 2 * seen >= folded_len {
+        return 0;
+    }
+    for (d, bp) in at {
+        seen += bp;
+        if 2 * seen >= folded_len {
+            return d;
+        }
+    }
+    0
+}
+
+fn copies_vote(comps: &Compartments, genes: &[Gene], e: &Event, copies: Option<(usize, usize)>, limits: &[Limit]) -> Option<Vote> {
     let (n, c) = copies?;
-    if n < opts.copies_min || e.genes.iter().any(|c| !c.host_side && !genes[c.gene].is_trna() && genes[c.gene].set != e.host) {
+    let Limit { background, min } = limits[c];
+    if n < min || e.genes.iter().any(|c| !c.host_side && !genes[c.gene].is_trna() && genes[c.gene].set != e.host) {
         return None;
     }
-    Some(Vote { line: Line::Copies, host_donor: true, detail: format!("copies {n} nuclear loci share a stretch of {}", comps.list[c].name) })
+    Some(Vote {
+        line: Line::Copies,
+        host_donor: true,
+        detail: format!("copies {n} nuclear loci share a stretch of {} (background {background})", comps.list[c].name),
+    })
 }
 
 /// Per event: the plastid-mitochondrion junction a nuclear event carries, as
@@ -1334,6 +1421,54 @@ mod tests {
         ])
         .unwrap();
         assert!(run(&animal, &ten_copies(MT), &[]).iter().all(|e| e.direction.grade == Grade::Unresolved));
+    }
+
+    #[test]
+    fn copies_line_needs_more_than_the_nuclear_background() {
+        // a nucleus holding four copies of the whole mitogenome: every mito base has a
+        // background of four nuclear loci, so a stretch needs max(10, 5 x 4) = 20 sharers
+        let nuc = Genome::from_seqs([("chr1", "A".repeat(400_000))]);
+        let mt = Genome::from_seqs([("mt", "A".repeat(10_000))]);
+        let pt = Genome::from_seqs([("pt", "A".repeat(8_000))]);
+        let c = Compartments::new(vec![
+            Compartment::new("nuclear", nuc, vec![false], vec![Source::Default]),
+            Compartment::new("mito", mt, vec![true], vec![Source::Header]),
+            Compartment::new("plastid", pt, vec![true], vec![Source::Header]),
+        ])
+        .unwrap();
+        let numts = (0..4u64).map(|k| m(MT, (0, 10_000), NUC, (k * 20_000, k * 20_000 + 10_000), 95));
+        let with = |n: u64| -> Vec<Match> {
+            numts.clone().chain((0..n).map(|k| m(MT, (2000, 2500), NUC, (100_000 + k * 5_000, 100_000 + k * 5_000 + 500), 75))).collect()
+        };
+        let at_copies = |ev: &[Event]| ev.iter().filter(|e| e.start >= 100_000).map(|e| e.direction.class(&c)).collect::<BTreeSet<_>>();
+        // ten loci (fourteen with the NUMTs) are within the background: no copies line
+        let ev = run(&c, &with(10), &[]);
+        assert_eq!(at_copies(&ev), BTreeSet::from(["unresolved".to_string()]), "{:?}", ev.last().unwrap().direction);
+        assert!(ev.iter().filter(|e| e.start < 100_000).all(|e| e.direction.class(&c) == "NUMT"));
+        // without the background they would be nuclear DNA in the mitochondrion
+        let off = Options { copies_background: 0.0, ..Options::default() };
+        assert_eq!(at_copies(&run_with(&c, &with(10), &[], &off)), BTreeSet::from(["nuclear-in-mito".to_string()]));
+        // twenty loci (24 sharers) are five times the background
+        let ev = run(&c, &with(20), &[]);
+        assert_eq!(at_copies(&ev), BTreeSet::from(["nuclear-in-mito".to_string()]));
+        let e = ev.iter().find(|e| e.start >= 100_000).unwrap();
+        assert_eq!(e.direction.votes[0].detail, "copies 24 nuclear loci share a stretch of mito (background 4)");
+    }
+
+    #[test]
+    fn background_is_the_median_cover_of_the_folded_organelle() {
+        let p = |seq: usize, start: u64, end: u64| Place { seq, start, end };
+        // nothing: 0
+        assert_eq!(background(&[], 1000), 0);
+        assert_eq!(background(&[(p(0, 0, 10), 0, 0)], 0), 0);
+        // one event over 400 of 1,000 bases: most bases have none
+        assert_eq!(background(&[(p(0, 0, 400), 0, 0)], 1000), 0);
+        // two events over 600 bases, a third over 100: the median base has two
+        let items = [(p(0, 0, 600), 0, 0), (p(0, 0, 600), 1, 1), (p(0, 0, 100), 2, 2)];
+        assert_eq!(background(&items, 1000), 2);
+        // one event's overlapping pieces count once; its pieces on another sequence too
+        let items = [(p(0, 0, 600), 0, 0), (p(0, 300, 700), 0, 1), (p(1, 0, 500), 0, 2)];
+        assert_eq!(background(&items, 1500), 1);
     }
 
     #[test]

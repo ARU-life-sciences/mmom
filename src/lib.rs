@@ -108,6 +108,13 @@ pub struct Options {
     /// The copies line of [`direction`] votes for the nucleus when at least
     /// this many nuclear events share an organelle stretch.
     pub copies_min: usize,
+    /// And at least this many times the organelle's background: the median,
+    /// over its folded bases, of the nuclear events covering a base. A large
+    /// plant nucleus can hold tens of copies of most of its mitochondrion
+    /// (NUMTs copied with its repeats), so every stretch is shared by
+    /// `copies_min` events there; only a stretch shared far beyond that is a
+    /// nuclear repeat family. 0 leaves `copies_min` alone.
+    pub copies_background: f64,
     /// The organelles the copies line of [`direction`] may find nuclear DNA
     /// in. `None` (the default): the mitochondrion when the assembly has a
     /// plastid (plant mitochondria take up nuclear DNA, plastids almost
@@ -133,8 +140,8 @@ pub struct Options {
 impl Default for Options {
     /// e-value 1e-10, 100 columns, a gap of 2,000 bases, 20,000 bases
     /// wrapped, repeats of 99% identity folded, gene calls of e-value 1e-5,
-    /// an extent of 0.2, 10 copies and homology below 90% identity for the
-    /// direction rules.
+    /// an extent of 0.2, 10 copies and five times the background, and
+    /// homology below 90% identity for the direction rules.
     fn default() -> Self {
         Options {
             evalue: 1e-10,
@@ -145,6 +152,7 @@ impl Default for Options {
             gene_evalue: 1e-5,
             extent_min: 0.2,
             copies_min: 10,
+            copies_background: 5.0,
             copies_in: None,
             mosaic_in: None,
             rate: None,

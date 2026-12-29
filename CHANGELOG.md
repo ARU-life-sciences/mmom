@@ -1,5 +1,37 @@
 # Changelog
 
+## Unreleased
+
+- The copies line needs more than the nucleus's background (output change): a stretch of the
+  mitochondrion now has to be shared by at least `--copies-min` (10) nuclear events and by at
+  least `--copies-background` (5) times the organelle's background, the median number of nuclear
+  events over its folded bases. A large plant nucleus can hold tens of copies of most of its
+  mitochondrion, so every stretch there was shared by ten events, NUMTs' as much as any, and
+  gene-free NUMTs were called `nuclear-in-mito`. In the ToL pilot, the median mitochondrial base
+  of _Adonis annua_ (14.1 Gb) had 86 nuclear copies, about as many as its gene-bearing NUMT
+  stretches, and the stretches called nuclear-in-mito covered 88% of its mitochondrion (43,564
+  of 74,224 events). The relative and haplotype lines, dropped where the copies line speaks,
+  follow the same threshold. The copies vote's evidence gives the background: `copies 24
+  nuclear loci share a stretch of mito (background 4)`. `--copies-background 0` gives 0.5.0's
+  calls.
+  - Planted transfers (_Arabidopsis_ and carrot, seeds 1 to 3): all 807 called as before, and
+    all 70,321 events keep their class and grade.
+  - ToL pilot, nuclear-in-mito events before and after: _Anchusa arvensis_ (14.9 Gb) 30,581 to
+    0; _Adonis annua_ (14.1 Gb, background 86) 43,564 to 2,924; _Triticum aestivum_ (14.5 Gb,
+    background 40) 14,974 to 7,340; _Equisetum palustre_ (15.3 Gb) 2,434 to 0; _Aegilops
+    tauschii_ (4.1 Gb, background 13) 3,170 to 736; _Calendula arvensis_ (2.2 Gb, background 5)
+    1,480 to 755. Nearly all became `unresolved`; most events called `conflicting` became NUMT
+    or NUPT (_Adonis_ 317 to 84). The stretches still called nuclear-in-mito are repeat
+    families, as in small plants: in _Adonis_ 87% identity and at least 430 copies (median
+    663), against 94% for its NUMTs.
+  - The other 14 pilot genomes with a plastid, all 1.1 Gb or less, had a background of 2 or
+    less: same classes and grades, only the evidence text changes. Animals are unchanged.
+- survey/: a plant assembled without a plastid gets `--copies-in mito --mosaic-in none`, as a
+  plant's mitochondrion should. In the pilot this called 1,850 events of _Calluna vulgaris_ and
+  1,724 of _Armoracia rusticana_ nuclear-in-mito (69% identity, median 283 and 927 copies), and
+  dropped the mosaic line's NUMT votes. collect.py names the lineage column `tax_class`, apart
+  from the events' `class`.
+
 ## 0.5.0 (Austrobarbula)
 
 - The haplotype line: `scan --haplotype HAP2.fa` (and `mmom relative RUN --haplotype HAP2.fa`, for

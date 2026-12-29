@@ -23,6 +23,8 @@ import tarfile
 from collections import Counter
 
 LINEAGE = ["id", "species", "group", "kingdom", "phylum", "class", "order", "family"]
+# the headers: the lineage's class apart from mmom's event class (classes.tsv has both)
+HEAD = ["tax_class" if c == "class" else c for c in LINEAGE]
 
 
 def member(tar, id_, name):
@@ -43,7 +45,7 @@ def main():
     os.makedirs(t, exist_ok=True)
     heads = {}
     status = open(os.path.join(t, "status.tsv"), "w")
-    status.write("\t".join(LINEAGE + ["nuclear_mb", "state", "exit", "wall_s", "peak_gb", "mem_gb", "threads",
+    status.write("\t".join(HEAD + ["nuclear_mb", "state", "exit", "wall_s", "peak_gb", "mem_gb", "threads",
                                       "events", "unresolved", "conflicting", "weak", "moderate", "strong",
                                       "homology"]) + "\n")
     summary = open(os.path.join(t, "summary.tsv"), "w")
@@ -68,7 +70,7 @@ def main():
                         lines = member(tar, r["id"], name) or []
                         if lines and name not in heads:
                             heads[name] = lines[0]
-                            w.write("\t".join(LINEAGE) + "\t" + lines[0] + "\n")
+                            w.write("\t".join(HEAD) + "\t" + lines[0] + "\n")
                         for l in lines[1:]:
                             w.write("\t".join(r[c] for c in LINEAGE) + "\t" + l + "\n")
                     lines = member(tar, r["id"], "events.tsv") or []

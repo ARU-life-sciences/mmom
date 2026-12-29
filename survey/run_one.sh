@@ -52,6 +52,9 @@ if [ "${f[assign]}" != - ]; then
   for x in "${xs[@]}"; do args+=(--assign "$x"); done
 fi
 [ "${f[linear]}" != - ] && args+=(--linear "${f[linear]}")
+# mmom takes an assembly with a plastid for a plant's; a plant whose plastid is missing still has a
+# plant's mitochondrion, which takes up nuclear DNA (copies line) and rearranges (no mosaic line)
+[ "${f[kingdom]}" = Viridiplantae ] && [ "${f[plastid_from]}" = none ] && args+=(--copies-in mito --mosaic-in none)
 
 nothp=(python3 -c "import ctypes,os,sys; assert ctypes.CDLL(None).prctl(41,1,0,0,0)==0; os.execv(sys.argv[1], sys.argv[1:])")
 set +e

@@ -11,7 +11,7 @@ nearly full.
 | `pilot.py LISTS/plants.tsv LISTS/animals.tsv > LISTS/pilot.tsv` | about fifty genomes at the extremes (largest, most fragmented, polyploid, no k-mer table, curated, organelles from the database, each gene set) and ten at random |
 | `submit.sh MANIFEST OUT [LIMIT]` | the genomes not yet done, as one LSF array per resource tier, at most LIMIT (200) running at once; `DRY=1` prints the `bq` lines |
 | `run_one.sh MANIFEST OUT [ROW]` | one genome: `mmom scan` with its gene sets, k-mer table, second haplotype and organelles, packed to `OUT/runs/GROUP/ID.tar.gz` (failures to `OUT/failed/`) |
-| `collect.py OUT MANIFEST...` | `OUT/tables/`: `status.tsv` (each genome's state, time and memory), `summary.tsv`, `classes.tsv` and `events.tsv.gz` across the runs |
+| `collect.py OUT MANIFEST...` | `OUT/tables/`: `status.tsv` (each genome's state, time and memory), `summary.tsv`, `classes.tsv` and `events.tsv.gz` across the runs; the lineage's class is `tax_class`, apart from mmom's event `class` |
 
 ## Inputs, per species
 
@@ -23,7 +23,8 @@ The genomes are `tolasm`'s: the latest assembly of every ToL species.
 - **Plant organelles:** an organelle the assembly lacks comes from the plant organellar database
   (oatk, from the same species' HiFi reads) when its QC is pass or flag. oatk names contigs alike
   in both organelles (`ctg000001c`), so they are renamed `mito_ctg000001c` and so on; those named
-  `l`, not `c`, are given as `--linear`.
+  `l`, not `c`, are given as `--linear`. mmom takes an assembly with a plastid for a plant's, so
+  a plant still without one gets `--copies-in mito --mosaic-in none`, a plant's direction rules.
 - **Gene sets:** `viridiplantae`, or `metazoa/PHYLUM` (`metazoa/other` when the phylum has none).
 - **Reads:** the HiFi k31 FastK table (`fastk.ktab`) with `--kmers`.
 - **Second haplotype:** given with `--haplotype` (`../bench/haplotype`).

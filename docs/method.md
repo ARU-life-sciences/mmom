@@ -62,8 +62,11 @@ mitochondria rearrange; `--mosaic-in`). Places that 10 or more nuclear events sh
 repeat family's and don't count: in the organelles the copies line reads, and elsewhere where the
 stretch carries under 100 bases of the organelle's own genes (nuclear DNA in an animal's
 mitochondrion), so a NUMT the nucleus copied many times keeps its mosaic. **Copies**: at
-least 10 nuclear events (`--copies-min`) share a gene-free stretch of the mitochondrion, so the
-nucleus gave it; by default only when the assembly has a plastid (plant mitochondria take up
+least 10 nuclear events (`--copies-min`), and at least five times the nucleus's background
+(`--copies-background`: the median number of nuclear events over the mitochondrion's bases), share a
+gene-free stretch of the mitochondrion, so the nucleus gave it. A large plant nucleus can hold tens
+of copies of most of its mitochondrion, NUMTs included, so ten alone says nothing there; by default
+only when the assembly has a plastid (plant mitochondria take up
 nuclear DNA; plastids almost never do, animal mitochondria don't; `--copies-in`). **Junction**: a nuclear copy spans the end of a plastid stretch in the mitochondrion, so its
 plastid DNA came through the mitochondrion. **Relative**: a relative's genome has the
 recipient's site empty and the donor's filled (next section). **Haplotype**: the other haplotype
@@ -100,9 +103,9 @@ any, under half the insert's length and sharing fewer than 10 16-mers with it), 
 flanks far apart), `unclear`, `one` (an anchor on one side only) or `none`, from the alignments of at least
 500 bases nearest the site on each side. Host empty and other filled: the host received the DNA
 after the split; host filled and other empty: the other side did; both filled: the transfer is
-older. The first two are the relative line's votes. It doesn't vote where 10 or more nuclear events
-share one stretch of the mitochondrion (the copies line's families), as each nuclear copy's site
-dates that copy, not the transfer.
+older. The first two are the relative line's votes. It doesn't vote where enough nuclear events
+share one stretch of the mitochondrion for the copies line to speak (its families), as each nuclear
+copy's site dates that copy, not the transfer.
 
 The share of nuclear sites that are empty falls with the events' divergence, from near all for
 young events to near none for old ones. Where it is one half (`split_divergence`, a logistic fit
