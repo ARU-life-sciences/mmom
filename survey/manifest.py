@@ -9,7 +9,9 @@ Per species (plants and animals; --kingdoms for others), from tolasm's latest as
 
 - the FASTA: the INSDC release when there is one (its headers name the organelles, and its
   assembly report lists them), else the curated primary, whose chromosome list names the
-  organelle sequences (passed with --assign);
+  organelle sequences (passed with --assign). A report's organelle row without a GenBank
+  accession is an older RefSeq mitogenome mapped onto the assembly, not in its FASTA, and is left
+  out (4 fish in the first full run had no other and failed);
 - plants: an organelle the assembly lacks comes from the plant organellar database (oatk, the same
   species' HiFi reads) when its QC is pass or flag. oatk names contigs ctgNNNNNNc (circular) or
   ctgNNNNNNl (linear), the same in both organelles' files, so run_one.sh puts the compartment
@@ -57,7 +59,8 @@ def from_report(fasta):
                 continue
             c = line.rstrip("\n").split("\t")
             comp = ORGANELLE.get(c[3].lower()) if c[7] == "non-nuclear" else None
-            if comp:
+            # GenBank-Accn na: only a RefSeq record (NC_...), not a sequence of the INSDC FASTA
+            if comp and c[4] != "na":
                 orgs.setdefault(comp, []).append(c[0])
             elif c[7] != "non-nuclear":
                 bp += int(c[8]) if c[8].isdigit() else 0

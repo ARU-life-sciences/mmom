@@ -31,6 +31,11 @@
   1,724 of _Armoracia rusticana_ nuclear-in-mito (69% identity, median 283 and 927 copies), and
   dropped the mosaic line's NUMT votes. collect.py names the lineage column `tax_class`, apart
   from the events' `class`.
+- survey/manifest.py leaves out an assembly report's organelle row that has no GenBank
+  accession: it is an older RefSeq mitogenome mapped onto the assembly, not a sequence of its
+  FASTA. Four fish (fChaCha1, fPseGeo1, fSalaFa1, fSclFor1) had no other mitochondrion and failed
+  in the full run; they are now skipped. Two others with such a row also have their own and are
+  unchanged.
 
 ## 0.5.0 (Austrobarbula)
 
